@@ -1164,7 +1164,7 @@ app.get('/api/staff/tables/:id/menu', requireStaff('waiter'), wrap(async (req, r
   res.json({
     categories: categories.map((c) => ({ id: c.id, name: c.name, icon: c.icon })),
     items: items.filter((i) => i.available).map((i) => ({ id: i.id, categoryId: i.category_id, name: i.name, price: i.price_cents,
-      options: i.options, lowStock: i.lowStock, happy: i.happy, included: i.included })),
+      image: i.image_url || '', options: i.options, lowStock: i.lowStock, happy: i.happy, included: i.included })),
   });
 }));
 

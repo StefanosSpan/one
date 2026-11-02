@@ -215,77 +215,132 @@ function start() {
     });
   }
 
-  // The waiter takes the order at the table: it goes straight to the kitchen and onto the bill.
+  // The waiter takes the order at the table: it goes straight to the kitchen and onto the bill. The menu fills the
+  // screen with search and categories on top; a tap on a dish adds it and its portions change right on its row; the
+  // order is checked on a second view (portions, notes for the kitchen) and sent from there.
   async function takeOrder(t) {
     let menu;
     try { menu = await api(`/api/staff/tables/${t.id}/menu`); } catch (e) { toast(errText(e), 'err'); return; }
     const cart = []; // { key, id, name, unit, qty, options: [[g, c]], optText, note }
     let cat = 0;
     let q = '';
+    let review = false;
+    let orderNote = '';
+    const notesOpen = new Set();
     const { el, close } = sheet(`
-      <div class="sheet-head"><h2>Νέα παραγγελία · ${esc(spotName(t.kind, t.label))}</h2><button class="icon-btn" data-close>${icon('x', 18)}</button></div>
-      <input class="input" id="q" type="search" placeholder="Αναζήτηση πιάτου" autocomplete="off">
-      <div class="chips pick-cats" id="cats">${[[0, 'Όλα'], ...menu.categories.map((c) => [c.id, itemName(c.name)])]
-        .map(([id, n]) => `<button type="button" class="chip ${id === cat ? 'active' : ''}" data-cat="${id}">${esc(n)}</button>`).join('')}</div>
-      <div id="picks" class="picks"></div>
-      <div class="cart-box" id="cart"></div>`);
-    el.classList.add('wide');
+      <div class="op-head">
+        <div class="sheet-head"><h2>Νέα παραγγελία · ${esc(spotName(t.kind, t.label))}</h2><button class="icon-btn" data-close>${icon('x', 18)}</button></div>
+        <div class="op-tools" id="tools">
+          <label class="op-search">${icon('search', 16)}<input class="input" id="q" type="search" placeholder="Αναζήτηση πιάτου" autocomplete="off"></label>
+          <div class="chips pick-cats" id="cats">${[[0, 'Όλα'], ...menu.categories.map((c) => [c.id, itemName(c.name)])]
+    .map(([id, n]) => `<button type="button" class="chip ${id === cat ? 'active' : ''}" data-cat="${id}">${esc(n)}</button>`).join('')}</div>
+        </div>
+      </div>
+      <div class="op-body" id="body"></div>
+      <div class="op-foot" id="foot"></div>`);
+    el.classList.add('wide', 'order-sheet');
+    const byId = (id) => menu.items.find((i) => i.id === Number(id));
+    const count = () => cart.reduce((s, l) => s + l.qty, 0);
+    const total = () => cart.reduce((s, l) => s + l.unit * l.qty, 0);
     const inCart = (id) => cart.filter((l) => l.id === id).reduce((s, l) => s + l.qty, 0);
-    const drawPicks = () => {
+
+    // A dish: a tap adds one; once in the order, a dish without choices shows − n + on its row.
+    const row = (i) => {
+      const n = inCart(i.id);
+      const simple = !i.options.length;
+      return `<div class="pick${n ? ' in' : ''}" data-add="${i.id}" role="button" tabindex="0">
+        ${i.image ? `<img class="pick-img" src="${esc(i.image)}" alt="" loading="lazy" onerror="this.remove()">` : ''}
+        <div class="grow"><b>${esc(itemName(i.name))}</b><span class="pick-meta"><span class="pick-price">${euro(i.price)}</span>${simple ? '' : '<span>με επιλογές</span>'}${i.lowStock ? `<span class="low">απομένουν ${i.lowStock}</span>` : ''}</span></div>
+        ${n && simple ? `<div class="qty"><button type="button" data-less="${i.id}" aria-label="−">${icon('minus', 14)}</button><span>${n}</span><button type="button" data-more="${i.id}" aria-label="+">${icon('plus', 14)}</button></div>`
+    : `${n ? `<span class="pick-n">${n}</span>` : ''}<span class="pick-add" aria-hidden="true">${icon('plus', 16)}</span>`}
+      </div>`;
+    };
+    const drawMenu = () => {
       const words = q.trim().toLowerCase();
       const list = menu.items.filter((i) => (!cat || i.categoryId === cat)
         && (!words || Object.values(i.name).some((n) => String(n).toLowerCase().includes(words))));
-      $('#picks', el).innerHTML = list.length ? list.map((i) => `<div class="pick">
-        <div class="grow"><b>${esc(itemName(i.name))}</b><span class="muted small">${euro(i.price)}${i.options.length ? ' · με επιλογές' : ''}${i.lowStock ? ` · απομένουν ${i.lowStock}` : ''}</span></div>
-        ${inCart(i.id) ? `<span class="pick-n">${inCart(i.id)}</span>` : ''}
-        <button class="mini add" data-add="${i.id}" title="Προσθήκη">${icon('plus', 16)}</button></div>`).join('')
-        : '<p class="muted">Δεν βρέθηκε πιάτο.</p>';
-      $$('[data-add]', el).forEach((b) => b.onclick = () => add(menu.items.find((i) => i.id === Number(b.dataset.add))));
+      // All dishes: in groups by category, like the printed menu.
+      const groups = !cat && !words ? menu.categories.map((c) => [c, list.filter((i) => i.categoryId === c.id)]).filter(([, l]) => l.length) : null;
+      $('#body', el).innerHTML = !list.length ? '<p class="muted op-empty">Δεν βρέθηκε πιάτο.</p>'
+        : groups ? groups.map(([c, l]) => `<h3 class="pick-group">${esc(itemName(c.name))}<span>${l.length}</span></h3>${l.map(row).join('')}`).join('')
+          : list.map(row).join('');
     };
-    const drawCart = () => {
-      const total = cart.reduce((s, l) => s + l.unit * l.qty, 0);
-      $('#cart', el).innerHTML = cart.length ? `
+    // The order before it is sent: portions, a note for the kitchen on each dish and on the whole order.
+    const drawReview = () => {
+      $('#body', el).innerHTML = `<button type="button" class="linklike op-back" data-back>${icon('chevronLeft', 15)} Πίσω στο μενού</button>
+        <h3 class="pick-group">Η παραγγελία<span>${count()}</span></h3>
         ${cart.map((l, n) => `<div class="cline">
-          <div class="grow"><b>${esc(l.name)}</b>${l.optText ? `<span class="iopt">${esc(l.optText)}</span>` : ''}${l.note ? `<span class="inote">${esc(l.note)}</span>` : ''}
-            <button class="linklike small" data-note="${n}">${l.note ? 'Αλλαγή σημείωσης' : 'Σημείωση για την κουζίνα'}</button></div>
-          <div class="qty"><button type="button" data-dec="${n}">${icon('minus', 14)}</button><span>${l.qty}</span><button type="button" data-inc="${n}">${icon('plus', 14)}</button></div>
+          <div class="grow"><b>${esc(l.name)}</b>${l.optText ? `<span class="iopt">${esc(l.optText)}</span>` : ''}
+            ${notesOpen.has(n) ? `<input class="input op-note" data-note-input="${n}" maxlength="200" placeholder="Σημείωση για την κουζίνα" value="${esc(l.note)}">`
+    : `${l.note ? `<span class="inote">${esc(l.note)}</span>` : ''}<button type="button" class="linklike small" data-note="${n}">${l.note ? 'Αλλαγή σημείωσης' : 'Σημείωση για την κουζίνα'}</button>`}</div>
+          <div class="qty"><button type="button" data-dec="${n}" aria-label="−">${icon('minus', 14)}</button><span>${l.qty}</span><button type="button" data-inc="${n}" aria-label="+">${icon('plus', 14)}</button></div>
           <span class="cprice">${euro(l.unit * l.qty)}</span></div>`).join('')}
-        <input class="input" id="onote" maxlength="300" placeholder="Σημείωση για όλη την παραγγελία (προαιρετικό)" value="${esc($('#onote', el)?.value || '')}">
-        <button class="btn block success" id="send">Αποστολή στην κουζίνα · ${euro(total)}</button>`
-        : '<p class="muted small" style="margin:0">Πατήστε + για να προσθέσετε πιάτα.</p>';
-      $$('[data-inc]', el).forEach((b) => b.onclick = () => { cart[b.dataset.inc].qty += 1; redraw(); });
-      $$('[data-dec]', el).forEach((b) => b.onclick = () => { const l = cart[b.dataset.dec]; l.qty -= 1; if (!l.qty) cart.splice(b.dataset.dec, 1); redraw(); });
-      $$('[data-note]', el).forEach((b) => b.onclick = () => {
-        const l = cart[b.dataset.note];
-        const v = prompt('Σημείωση για την κουζίνα (π.χ. χωρίς κρεμμύδι)', l.note || '');
-        if (v != null) { l.note = v.trim().slice(0, 200); redraw(); }
-      });
-      $('#send', el)?.addEventListener('click', send);
+        <input class="input op-onote" id="onote" maxlength="300" placeholder="Σημείωση για όλη την παραγγελία" value="${esc(orderNote)}">`;
+      $$('[data-note-input]', el).forEach((inp) => { inp.oninput = () => { cart[inp.dataset.noteInput].note = inp.value.trim().slice(0, 200); }; });
+      $('[data-note-input]', el)?.focus();
+      $('#onote', el).oninput = (e) => { orderNote = e.target.value; };
     };
-    const redraw = () => { drawPicks(); drawCart(); };
+    const drawFoot = () => {
+      $('#foot', el).innerHTML = !cart.length ? '<p class="op-hint">Πατήστε ένα πιάτο για να το προσθέσετε.</p>'
+        : review ? `<button class="btn block success" id="send">Αποστολή στην κουζίνα · ${euro(total())}</button>`
+          : `<button class="btn block op-next" id="next"><span class="op-count">${count()}</span><span>Έλεγχος και αποστολή</span><b>${euro(total())}</b></button>`;
+      $('#send', el)?.addEventListener('click', send);
+      $('#next', el)?.addEventListener('click', () => { review = true; redraw(); $('#body', el).scrollTop = 0; });
+    };
+    const redraw = () => {
+      if (!cart.length) review = false;
+      $('#tools', el).hidden = review;
+      if (review) drawReview(); else drawMenu();
+      drawFoot();
+    };
     const addLine = (item, options = [], optText = '', extra = 0) => {
       const key = JSON.stringify([item.id, options]);
       const same = cart.find((l) => l.key === key && !l.note);
       if (same) same.qty += 1;
       else cart.push({ key, id: item.id, name: itemName(item.name), unit: item.price + extra, qty: 1, options, optText, note: '' });
+      navigator.vibrate?.(10);
       redraw();
     };
     const add = (item) => (item.options.length ? pickOptions(item, addLine) : addLine(item));
+    // One portion less of a dish, from its last line.
+    const removeOne = (id) => {
+      const n = cart.map((l) => l.id).lastIndexOf(id);
+      if (n < 0) return;
+      cart[n].qty -= 1;
+      if (!cart[n].qty) { cart.splice(n, 1); notesOpen.clear(); }
+      redraw();
+    };
+    $('#body', el).addEventListener('click', (e) => {
+      const b = e.target.closest('button, [data-add]');
+      if (!b) return;
+      if (b.dataset.less) removeOne(Number(b.dataset.less));
+      else if (b.dataset.more) add(byId(b.dataset.more));
+      else if (b.dataset.inc) { cart[b.dataset.inc].qty += 1; redraw(); }
+      else if (b.dataset.dec) { const l = cart[b.dataset.dec]; l.qty -= 1; if (!l.qty) { cart.splice(b.dataset.dec, 1); notesOpen.clear(); } redraw(); }
+      else if (b.dataset.note) { notesOpen.add(Number(b.dataset.note)); redraw(); }
+      else if (b.dataset.back !== undefined) { review = false; notesOpen.clear(); redraw(); }
+      else if (b.dataset.add) add(byId(b.dataset.add));
+    });
+    $('#body', el).addEventListener('keydown', (e) => {
+      const r = e.target.closest('[data-add]');
+      if (r && e.target === r && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); add(byId(r.dataset.add)); }
+    });
     const send = async (e) => {
       e.target.disabled = true;
       try {
         await api(`/api/staff/tables/${t.id}/orders`, { method: 'POST', body: {
-          items: cart.map((l) => ({ id: l.id, qty: l.qty, options: l.options, note: l.note })), note: $('#onote', el).value.trim() } });
+          items: cart.map((l) => ({ id: l.id, qty: l.qty, options: l.options, note: l.note })), note: orderNote.trim() } });
         close();
         toast(`${spotName(t.kind, t.label)}: η παραγγελία στάλθηκε στην κουζίνα`, 'ok');
         await load();
       } catch (err) { e.target.disabled = false; toast(errText(err), 'err'); }
     };
-    $('#q', el).oninput = (e) => { q = e.target.value; drawPicks(); };
+    $('#q', el).oninput = (e) => { q = e.target.value; drawMenu(); };
     $$('[data-cat]', el).forEach((b) => b.onclick = () => {
       cat = Number(b.dataset.cat);
       $$('[data-cat]', el).forEach((x) => x.classList.toggle('active', x === b));
-      drawPicks();
+      drawMenu();
+      $('#body', el).scrollTop = 0;
     });
     redraw();
   }
