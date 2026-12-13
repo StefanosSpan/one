@@ -152,10 +152,10 @@ export const ready = (async () => {
   if (US_ENABLED && process.env.DEMO_VENUE !== 'off' && !(await db.get('SELECT id FROM venues WHERE slug = ?', [DEMO_SLUGS.us]))) {
     await createDemoVenue('us');
   }
-  // Demos made before they were the taverna of the screenshots are made again as it.
+  // Demos made before they were the taverna of the screenshots, or before reservations, are made again as it.
   for (const market of ['gr', 'us']) {
-    const old = await db.get(`SELECT id FROM venues WHERE is_demo = 1 AND slug = ? AND name IN (${OLD_DEMO_NAMES.map(() => '?').join(', ')})`,
-      [DEMO_SLUGS[market], ...OLD_DEMO_NAMES]);
+    const old = await db.get(`SELECT v.id FROM venues v WHERE v.is_demo = 1 AND v.slug = ? AND (v.name IN (${OLD_DEMO_NAMES.map(() => '?').join(', ')})
+      OR NOT EXISTS (SELECT 1 FROM settings s WHERE s.venue_id = v.id AND s.key = 'reservations'))`, [DEMO_SLUGS[market], ...OLD_DEMO_NAMES]);
     if (old) { await deleteVenue(old.id); await createDemoVenue(market); }
   }
   // A wrong super admin setting never takes the whole service down: the venues keep working and the log says what to fix.
