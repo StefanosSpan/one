@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const schema = (dialect) => readFileSync(join(HERE, `schema.${dialect}.sql`), 'utf8');
 
-export const TABLES = ['site_messages', 'venue_requests', 'push_subscriptions', 'service_settings', 'account_venues', 'loyalty_redemptions', 'item_views', 'feedback', 'payments', 'uploads', 'receipts', 'calls', 'order_items', 'orders', 'items', 'categories', 'tables', 'settings', 'accounts', 'venues', 'admins', 'shared_assets'];
+export const TABLES = ['reservations', 'site_messages', 'venue_requests', 'push_subscriptions', 'service_settings', 'account_venues', 'loyalty_redemptions', 'item_views', 'feedback', 'payments', 'uploads', 'receipts', 'calls', 'order_items', 'orders', 'items', 'categories', 'tables', 'settings', 'accounts', 'venues', 'admins', 'shared_assets'];
 
 // ---------------------------------------------------------------------------
 // Migration from the single-venue schema (before venues existed): the old tables are
@@ -53,7 +53,8 @@ const ADDED_COLUMNS = [['accounts', 'terms_version', "TEXT DEFAULT ''"], ['accou
   ['receipts', 'tip_cents', "INTEGER DEFAULT 0"],
   ['payments', 'fee_cents', "INTEGER DEFAULT 0"],
   ['orders', 'taken_by', "TEXT DEFAULT ''"],
-  ['orders', 'voids', "TEXT DEFAULT '[]'"]];
+  ['orders', 'voids', "TEXT DEFAULT '[]'"],
+  ['push_subscriptions', 'topics', "TEXT DEFAULT ''"]];
 async function addColumns(api, columns) {
   for (const [table, column, ddl] of ADDED_COLUMNS) {
     if (!(await columns(table)).includes(column)) await api.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}`);

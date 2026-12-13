@@ -1,4 +1,5 @@
-// Notifications on the waiter's phone when the screen is locked or the app is closed (Web Push, see server/push.js).
+// Notifications on the staff's phones when the screen is locked or the app is closed (Web Push, see server/push.js).
+// The waiter screen gets the waiter's notifications; the admin app chooses its topics (reservations, orders, calls, reviews).
 import { api } from './util.js';
 
 const SCOPE = '/staff/';
@@ -24,8 +25,11 @@ export async function pushState() {
   return (await current()).sub ? 'on' : 'off';
 }
 
-/** Asks for permission (must run from a tap) and subscribes this phone. Returns the new state. */
-export async function enablePush() {
+export const PUSH_TOPICS = ['reservations', 'orders', 'calls', 'reviews'];
+
+/** Asks for permission (must run from a tap) and subscribes this phone. Returns the new state.
+ *  `topics` (admin app only): what the notifications are about; without it the phone gets the waiter's notifications. */
+export async function enablePush({ topics } = {}) {
   // First, while the tap still counts: browsers show the question only in answer to a tap.
   const permission = await Notification.requestPermission();
   if (permission !== 'granted') return permission === 'denied' ? 'denied' : 'off';
@@ -37,7 +41,7 @@ export async function enablePush() {
   if (sub && sub.options?.applicationServerKey && b64(sub.options.applicationServerKey) !== publicKey) { await sub.unsubscribe(); sub = null; }
   sub ||= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: bytes(publicKey) });
   try {
-    const { sent } = await api('/api/staff/push', { method: 'POST', body: sub.toJSON() });
+    const { sent } = await api('/api/staff/push', { method: 'POST', body: { ...sub.toJSON(), ...(topics ? { topics } : {}) } });
     // The first notification did not get through the browser's push service.
     if (sent != null && !(sent >= 200 && sent < 300)) throw new Error(`push service ${sent}`);
   } catch (e) {
@@ -48,11 +52,28 @@ export async function enablePush() {
   return 'on';
 }
 
-/** Renews the subscription of this phone for the person signed in now (each time the waiter screen opens). */
+/** Renews the subscription of this phone for the person signed in now (each time a staff screen opens); keeps its topics. */
 export async function renewPush() {
   if (await pushState() !== 'on') return;
   const { sub } = await current();
   await api('/api/staff/push', { method: 'POST', body: sub.toJSON() }).catch(() => {});
+}
+
+/** The topics this phone gets in the admin app (null: none chosen there yet, or not subscribed). */
+export async function pushTopics() {
+  if (!supported()) return null;
+  const { sub } = await current();
+  if (!sub) return null;
+  const { topics } = await api(`/api/staff/push?endpoint=${encodeURIComponent(sub.endpoint)}`).catch(() => ({ topics: null }));
+  return topics;
+}
+
+/** Changes the topics of this phone (it must already be subscribed). */
+export async function setPushTopics(topics) {
+  const { sub } = await current();
+  if (!sub) return enablePush({ topics });
+  await api('/api/staff/push', { method: 'POST', body: { ...sub.toJSON(), topics } });
+  return 'on';
 }
 
 /** Stops the notifications on this phone (also on sign-out, so the next person does not get them). */

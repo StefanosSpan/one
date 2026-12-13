@@ -289,3 +289,28 @@ CREATE TABLE IF NOT EXISTS site_messages (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+
+-- Table reservations: requests from the guests' booking page and bookings the staff take by phone.
+-- day and time are the venue's local date and time ('YYYY-MM-DD', 'HH:MM').
+CREATE TABLE IF NOT EXISTS reservations (
+  id         SERIAL PRIMARY KEY,
+  venue_id   INTEGER NOT NULL REFERENCES venues(id) ON DELETE CASCADE,
+  code       TEXT NOT NULL UNIQUE,          -- the guest's link to follow or cancel it
+  day        TEXT NOT NULL,
+  time       TEXT NOT NULL,
+  party      INTEGER NOT NULL,
+  name       TEXT NOT NULL,
+  phone      TEXT DEFAULT '',
+  email      TEXT DEFAULT '',
+  note       TEXT DEFAULT '',
+  lang       TEXT DEFAULT 'el',
+  status     TEXT NOT NULL DEFAULT 'pending', -- pending | confirmed | declined | cancelled | arrived | no_show
+  source     TEXT NOT NULL DEFAULT 'guest',   -- guest | staff
+  table_id   INTEGER,                         -- the spot kept for them, if any
+  reply      TEXT DEFAULT '',                 -- the venue's message to the guest (e.g. why it was declined)
+  handled_by TEXT DEFAULT '',
+  guest_id   TEXT DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_reservations_day ON reservations(venue_id, day, time);

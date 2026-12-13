@@ -919,7 +919,9 @@ function renderHome() {
   else if (show('review') && r.reviewUrl) link(r.reviewUrl, 'star', t('tileReview'), t('tileReviewSub'));
   if (show('wifi') && r.wifiName) tile('wifi', 'wifi', t('wifi'), t('tileWifiSub'));
   if (show('loyalty') && MODE === 'table' && S.data.loyalty) tile('loyalty', 'gift', t('loyaltyCard'), t('tileLoyaltySub'));
-  if (show('booking') && r.bookingUrl) link(r.bookingUrl, 'calendar', t('tileBooking'), t('tileBookingSub'));
+  // The venue's own booking page when it takes reservations here (same tab), else its booking link elsewhere.
+  if (show('booking') && S.data.bookingPage) link(S.data.bookingPage, 'calendar', t('tileBooking'), t('tileBookingSub'), '');
+  else if (show('booking') && r.bookingUrl) link(r.bookingUrl, 'calendar', t('tileBooking'), t('tileBookingSub'));
   if (show('delivery') && r.deliveryUrl) link(r.deliveryUrl, 'truck', t('tileDelivery'), t('tileDeliverySub'));
   if (show('directions') && mapsLink(r)) link(mapsLink(r), 'navigation', t('tileDirections'), t('tileDirectionsSub'));
   if (show('phone') && r.phone) link(`tel:${r.phone.replace(/[^\d+]/g, '')}`, 'phone', t('phone'), t('tilePhoneSub'), '');

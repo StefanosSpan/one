@@ -1,12 +1,22 @@
-import { $, $$, esc, api, toast, sheet, euro, L10N, hm } from './util.js';
+import { $, $$, esc, api, toast, sheet, euro, L10N, hm, beep, timeAgo } from './util.js';
 import { icon } from './icons.js';
 import { requireLogin, topBar, liveStaff, itemName, optionNames, KIND, spotName } from './staff.js';
 import { LANGUAGES, STRINGS } from './i18n.js';
 import { applyTheme, applyBrand, THEME_PRESETS } from './theme.js';
+import { pushState, enablePush, renewPush, disablePush, pushTopics, setPushTopics, PUSH_TOPICS } from './push.js';
+import { en } from './lang.js';
 
 let settings = null;
-const TAB_KEYS = ['dash', 'history', 'receipts', 'menu', 'tables', 'look', 'store', 'settings', 'billing', 'help'];
+let bar = null; // the top bar: its sound switch decides whether new bookings beep
+let pendingCount = 0; // reservation requests waiting for an answer (today on)
+const TAB_KEYS = ['dash', 'reservations', 'history', 'receipts', 'menu', 'tables', 'look', 'store', 'settings', 'billing', 'help'];
 let tab = TAB_KEYS.includes(new URLSearchParams(location.search).get('tab')) ? new URLSearchParams(location.search).get('tab') : 'dash';
+
+// The browser offers to install the admin app (Chrome and Edge on Android and computers). Kept for the button in
+// Settings; listened to before the login check, because the offer can come while the page is still loading.
+let installPrompt = null;
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installPrompt = e; drawInstallCard(); });
+window.addEventListener('appinstalled', () => { installPrompt = null; drawInstallCard(); });
 
 const me = await requireLogin(['admin']);
 if (me) start();
@@ -16,13 +26,14 @@ const TAG_LABELS = { popular: 'Δημοφιλές', new: 'Νέο', vegetarian: '
 const DAY_SHORT = ['Δε', 'Τρ', 'Τε', 'Πε', 'Πα', 'Σα', 'Κυ'];
 
 // Days + hours editor, e.g. breakfast Mon–Sun 07:00–11:00 or happy hour 18:00–20:00.
-function windowEditor(id, win) {
+// `hint: false` leaves out the hint below (reservation hours have their own rules).
+function windowEditor(id, win, { hint = true } = {}) {
   const w = win || { days: [], from: '', to: '' };
   return `<div class="win" id="${id}">
     <div class="days">${DAY_SHORT.map((d, i) => `<label><input type="checkbox" value="${i + 1}" ${(w.days || []).includes(i + 1) ? 'checked' : ''}><span>${d}</span></label>`).join('')}</div>
     <div class="times"><label>από <input class="input" type="time" data-w="from" value="${esc(w.from || '')}"></label>
       <label>έως <input class="input" type="time" data-w="to" value="${esc(w.to || '')}"></label></div>
-    <p class="muted small">Χωρίς ημέρες = κάθε μέρα. Χωρίς ώρες = όλη μέρα. Μπορεί να περνά τα μεσάνυχτα (π.χ. 22:00–02:00).</p>
+    ${hint ? '<p class="muted small">Χωρίς ημέρες = κάθε μέρα. Χωρίς ώρες = όλη μέρα. Μπορεί να περνά τα μεσάνυχτα (π.χ. 22:00–02:00).</p>' : ''}
   </div>`;
 }
 const readWindow = (root) => ({
@@ -37,14 +48,21 @@ const describeWindow = (w) => {
 
 
 function start() {
-  topBar(me, 'admin', 'Διαχείριση');
+  bar = topBar(me, 'admin', 'Διαχείριση');
   if (me.owner) venueSwitcher();
-  const tabs = [['dash', 'Επισκόπηση'], ['history', 'Ιστορικό παραγγελιών'], ['receipts', 'Αποδείξεις'], ['menu', 'Μενού'], ['tables', 'Θέσεις & QR'], ['look', 'Εμφάνιση'], ['store', 'Κατάστημα'], ['settings', 'Ρυθμίσεις'], ['billing', 'Συνδρομή'], ['help', 'Βοήθεια']];
-  $('#tabs').innerHTML = tabs.map(([k, l]) => `<button data-tab="${k}" class="${k === tab ? 'active' : ''}">${l}</button>`).join('');
+  const tabs = [['dash', 'Επισκόπηση'], ['reservations', 'Κρατήσεις'], ['history', 'Ιστορικό παραγγελιών'], ['receipts', 'Αποδείξεις'], ['menu', 'Μενού'], ['tables', 'Θέσεις & QR'], ['look', 'Εμφάνιση'], ['store', 'Κατάστημα'], ['settings', 'Ρυθμίσεις'], ['billing', 'Συνδρομή'], ['help', 'Βοήθεια']];
+  // The reservations tab counts the requests waiting for an answer.
+  $('#tabs').innerHTML = tabs.map(([k, l]) => `<button data-tab="${k}" class="${k === tab ? 'active' : ''}">${l}${k === 'reservations' ? '<span class="tab-n" hidden></span>' : ''}</button>`).join('');
   $$('#tabs button').forEach((b) => b.onclick = () => go(b.dataset.tab));
   $('#tabs .active')?.scrollIntoView({ inline: 'center', block: 'nearest' });
-  liveStaff((evt) => { if ((tab === 'dash' || tab === 'history') && evt.startsWith('order')) render(); });
+  liveStaff((evt, data) => {
+    if (evt.startsWith('reservation') || evt === 'reconnect') reservationEvent(evt, data);
+    if ((tab === 'dash' || tab === 'history') && evt.startsWith('order')) render();
+  });
   render();
+  refreshPending();
+  // This phone keeps its notifications for the owner signed in now (ignored where there are none).
+  renewPush().catch(() => {});
 }
 
 // Owners with several venues switch between them from the top bar.
@@ -69,7 +87,7 @@ function go(next) {
 
 async function render() {
   settings = await api('/api/admin/settings');
-  const views = { dash: renderDash, history: renderHistory, receipts: renderReceipts, menu: renderMenu, tables: renderTables, look: renderLook, store: renderStore, settings: renderSettings, billing: renderBilling, help: renderHelp };
+  const views = { dash: renderDash, reservations: renderReservations, history: renderHistory, receipts: renderReceipts, menu: renderMenu, tables: renderTables, look: renderLook, store: renderStore, settings: renderSettings, billing: renderBilling, help: renderHelp };
   await views[tab]();
   $$('[data-go]').forEach((b) => b.onclick = (e) => { e.preventDefault(); go(b.dataset.go); });
 }
@@ -158,11 +176,12 @@ function photoField(root, sel, initial, { wide = false, contain = false, onChang
 // ---------------------------------------------------------------------------
 let statDays = 1;
 async function renderDash() {
-  const [s, spots, menu, fb, ds] = await Promise.all([api(`/api/admin/stats?days=${statDays}`), api('/api/admin/tables'), api('/api/admin/menu'),
-    api('/api/admin/feedback'), api('/api/admin/dish-stats?days=30')]);
+  const [s, spots, menu, fb, ds, tip] = await Promise.all([api(`/api/admin/stats?days=${statDays}`), api('/api/admin/tables'), api('/api/admin/menu'),
+    api('/api/admin/feedback'), api('/api/admin/dish-stats?days=30'), appTip()]);
   const max = Math.max(1, ...s.byDay.map((d) => d.revenue));
   $('#app').innerHTML = `
     ${planBanner()}
+    ${tip}
     ${setupChecklist(spots, menu, s)}
     <div class="seg">
       ${[[1, 'Σήμερα'], [7, '7 ημέρες'], [30, '30 ημέρες']].map(([d, l]) => `<button class="${statDays === d ? 'active' : ''}" data-days="${d}">${l}</button>`).join('')}
@@ -207,6 +226,498 @@ async function renderDash() {
     try { localStorage.setItem(`setupDone:${settings.venue.slug}`, '1'); } catch { /* private mode */ }
     $('#setup').remove();
   });
+  $('#hideAppTip')?.addEventListener('click', () => {
+    try { localStorage.setItem('appTip', 'hidden'); } catch { /* private mode */ }
+    $('#appTip').remove();
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Reservations: the bookings of a day, the week or the requests waiting for an answer, bookings taken by phone,
+// and the venue's booking rules. Guests book from the menu's start screen or the booking link (see reservations.js).
+// ---------------------------------------------------------------------------
+const RES_DEFAULTS = { enabled: false, auto: false, hours: [{ days: [], from: '13:00', to: '22:30' }], slot: 30, maxParty: 8, capacity: 0,
+  lead: 60, ahead: 30, closed: [], note: '' };
+const RES_STATUS = { pending: ['Αναμονή επιβεβαίωσης', 'amber'], confirmed: ['Επιβεβαιωμένη', 'green'], declined: ['Απορρίφθηκε', 'gray'],
+  cancelled: ['Ακυρώθηκε', 'gray'], arrived: ['Ήρθαν', ''], no_show: ['Δεν ήρθαν', 'red'] };
+const RES_DONE = { confirmed: 'Η κράτηση επιβεβαιώθηκε', arrived: 'Σημειώθηκε ότι ήρθαν', no_show: 'Σημειώθηκε ότι δεν ήρθαν',
+  cancelled: 'Η κράτηση ακυρώθηκε', declined: 'Η κράτηση απορρίφθηκε' };
+const RES_VIEWS = [['today', 'Σήμερα'], ['tomorrow', 'Αύριο'], ['week', '7 ημέρες'], ['requests', 'Αιτήματα']];
+const LEAD_OPTIONS = [[0, 'Χωρίς'], [30, '30′'], [60, '1 ώρα'], [120, '2 ώρες'], [240, '4 ώρες'], [1440, '1 ημέρα']];
+const isLive = (r) => !['declined', 'cancelled'].includes(r.status);
+const people = (n) => `${n} ${n === 1 ? 'άτομο' : 'άτομα'}`;
+
+// What the tab shows (kept while the owner moves between tabs) and the last list drawn.
+const rv = { view: 'today', day: '', setOpen: false };
+let rvList = [];
+let rvSeq = 0;
+let rvSpots = null;
+
+// Days and times of bookings are the venue's own ('YYYY-MM-DD', 'HH:MM'), whatever the time zone of this device:
+// they are never read with new Date('YYYY-MM-DD') (UTC, a day early in the Americas).
+function venueToday() {
+  try {
+    const p = Object.fromEntries(new Intl.DateTimeFormat('en-GB', { timeZone: settings?.timezone || undefined, year: 'numeric', month: '2-digit', day: '2-digit' })
+      .formatToParts(new Date()).map((x) => [x.type, x.value]));
+    return `${p.year}-${p.month}-${p.day}`;
+  } catch { return isoDay(new Date()); }
+}
+const addDay = (day, n) => {
+  const [y, m, d] = day.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10);
+};
+const dayName = (day, opts = { weekday: 'long', day: 'numeric', month: 'long' }) =>
+  new Date(`${day}T12:00:00Z`).toLocaleDateString(L10N.locale, { timeZone: 'UTC', ...opts });
+// '20:30' in Greece, '8:30 PM' in the United States.
+const timeText = (t) => (L10N.market === 'us' ? new Date(`2000-01-01T${t}:00`).toLocaleTimeString(L10N.locale, { ...hm(), hour: 'numeric' }) : t);
+const timeHtml = (t) => {
+  const [, n, ap] = timeText(t).match(/^(\S+)\s*(.*)$/) || [0, t, ''];
+  return `${esc(n)}${ap ? `<small>${esc(ap)}</small>` : ''}`;
+};
+
+function rvRange() {
+  const today = venueToday();
+  if (rv.view === 'tomorrow') return [addDay(today, 1), addDay(today, 1)];
+  if (rv.view === 'week') return [today, addDay(today, 6)];
+  // Requests: the staff list reaches about three months ahead at a time.
+  if (rv.view === 'requests') return [today, addDay(today, 92)];
+  if (rv.view === 'day' && rv.day) return [rv.day, rv.day];
+  return [today, today];
+}
+
+// The red counter on the tab, the one on "Requests" and the number on the app's icon (installed app).
+function setPending(n) {
+  pendingCount = n;
+  const tabN = $('#tabs [data-tab="reservations"] .tab-n');
+  if (tabN) { tabN.textContent = n; tabN.hidden = !n; }
+  const segN = $('#rvReqN');
+  if (segN) { segN.textContent = n; segN.hidden = !n; }
+  if (isStandalone()) {
+    try { (n ? navigator.setAppBadge?.(n) : navigator.clearAppBadge?.())?.catch?.(() => {}); } catch { /* not supported */ }
+  }
+}
+async function refreshPending() {
+  try {
+    const d = await api('/api/staff/reservations');
+    setPending(d.enabled ? d.pending : 0);
+  } catch { /* shown again with the next change */ }
+}
+
+// A booking came in or changed (on this screen, the waiter's, or the guest's page): the list or the counter follows.
+function reservationEvent(evt, data = {}) {
+  if (evt === 'reservation:new' && data.source === 'guest') {
+    if (data.status === 'pending' && bar?.soundEnabled()) beep(3);
+    toast('Νέα κράτηση', 'ok');
+  }
+  if (tab === 'reservations' && $('#rvBody')) drawReservations();
+  else refreshPending();
+}
+
+async function renderReservations() {
+  const rs = { ...RES_DEFAULTS, ...(settings.reservations || {}) };
+  if (!rs.enabled) {
+    $('#app').innerHTML = `<div class="ar-wrap">${planBanner()}${reservationIntro()}${reservationSettingsPanel(rs, true)}</div>`;
+    bindReservationSettings(rs);
+    setPending(0);
+    return;
+  }
+  $('#app').innerHTML = `<div class="ar-wrap">
+    ${planBanner()}
+    <div class="ar-bar">
+      <div class="seg" role="group" aria-label="Κρατήσεις">${RES_VIEWS.map(([k, l]) => `<button type="button" data-view="${k}" aria-pressed="${rv.view === k}"
+        class="${rv.view === k ? 'active' : ''}">${l}${k === 'requests' ? `<span class="seg-n" id="rvReqN" ${pendingCount ? '' : 'hidden'}>${pendingCount}</span>` : ''}</button>`).join('')}</div>
+      <div class="ar-daynav">
+        <button type="button" class="mini" data-dstep="-1" title="Προηγούμενη ημέρα" aria-label="Προηγούμενη ημέρα">${icon('chevronLeft', 16)}</button>
+        <input class="input" type="date" id="rvDay" value="${rvRange()[0]}" aria-label="Ημέρα">
+        <button type="button" class="mini" data-dstep="1" title="Επόμενη ημέρα" aria-label="Επόμενη ημέρα">${icon('chevron', 16)}</button>
+      </div>
+      <button type="button" class="btn ar-new" id="rvNew">${icon('plus', 17)} Νέα κράτηση</button>
+    </div>
+    <div id="rvBody"><div class="spinner"></div></div>
+    ${reservationSettingsPanel(rs, rv.setOpen)}
+  </div>`;
+  const syncBar = () => {
+    $$('[data-view]').forEach((b) => { b.classList.toggle('active', b.dataset.view === rv.view); b.setAttribute('aria-pressed', b.dataset.view === rv.view); });
+    $('#rvDay').value = rvRange()[0];
+  };
+  const pickDay = (d) => {
+    const today = venueToday();
+    rv.view = d === today ? 'today' : d === addDay(today, 1) ? 'tomorrow' : 'day';
+    rv.day = d;
+    syncBar(); drawReservations();
+  };
+  $$('[data-view]').forEach((b) => b.onclick = () => { rv.view = b.dataset.view; syncBar(); drawReservations(); });
+  $('#rvDay').onchange = (e) => { if (e.target.value) pickDay(e.target.value); };
+  $$('[data-dstep]').forEach((b) => b.onclick = () => pickDay(addDay(rvRange()[0], Number(b.dataset.dstep))));
+  $('#rvNew').onclick = () => reservationSheet();
+  $('#rsPanel').addEventListener('toggle', (e) => { rv.setOpen = e.target.open; });
+  bindReservationSettings(rs);
+  await drawReservations();
+}
+
+// Draws the list only: the settings below keep what the owner is typing when a booking comes in.
+async function drawReservations() {
+  if (!$('#rvBody')) return;
+  const seq = ++rvSeq;
+  const [from, to] = rvRange();
+  let data;
+  try {
+    data = await api(`/api/staff/reservations?from=${from}&to=${to}`);
+  } catch (e) {
+    if (seq === rvSeq && $('#rvBody')) $('#rvBody').innerHTML = `<div class="ar-empty"><b>${esc(e.message)}</b></div>`;
+    return;
+  }
+  const body = $('#rvBody');
+  if (seq !== rvSeq || !body) return;
+  setPending(data.pending);
+  rvList = data.list;
+  const requests = rv.view === 'requests';
+  const list = requests ? data.list.filter((r) => r.status === 'pending') : data.list;
+  const live = list.filter(isLive);
+  const guests = live.filter((r) => r.status !== 'no_show').reduce((n, r) => n + r.party, 0);
+  const today = venueToday();
+  const closed = settings.reservations?.closed || [];
+  const days = rv.view === 'week' || requests ? [...new Set(list.map((r) => r.day))] : [from];
+
+  const dayBlock = (day) => {
+    const rows = list.filter((r) => r.day === day);
+    const liveRows = rows.filter(isLive);
+    const n = liveRows.length;
+    const g = liveRows.reduce((sum, r) => sum + r.party, 0);
+    const rel = day === today ? 'Σήμερα' : day === addDay(today, 1) ? 'Αύριο' : '';
+    return `<section class="ar-day">
+      <h3 class="ar-day-h">${rel ? `<span class="rel">${rel}</span>` : ''}<span class="dn">${esc(dayName(day))}</span>
+        ${n ? `<small>${n} ${requests ? (n === 1 ? 'αίτημα' : 'αιτήματα') : n === 1 ? 'κράτηση' : 'κρατήσεις'} · ${people(g)}</small>` : ''}
+        ${closed.includes(day) ? '<span class="badge gray">Κλειστό για κρατήσεις</span>' : ''}</h3>
+      ${rows.length ? `<div class="ar-list">${[...liveRows, ...rows.filter((r) => !isLive(r))].map(reservationRow).join('')}</div>` : emptyState()}
+    </section>`;
+  };
+  // Nothing to show: what the view means, and what to do next.
+  function emptyState() {
+    const [title, text] = {
+      today: ['Καμία κράτηση για σήμερα', 'Οι νέες κρατήσεις εμφανίζονται εδώ αμέσως, με ήχο.'],
+      tomorrow: ['Καμία κράτηση για αύριο', 'Οι νέες κρατήσεις εμφανίζονται εδώ αμέσως, με ήχο.'],
+      week: ['Καμία κράτηση τις επόμενες 7 ημέρες', 'Μοιραστείτε τον σύνδεσμο κρατήσεων στο Instagram, στο Google και στο site σας.'],
+      requests: ['Κανένα αίτημα σε αναμονή', settings.reservations?.auto
+        ? 'Η αυτόματη επιβεβαίωση είναι ενεργή: οι κρατήσεις επιβεβαιώνονται μόνες τους όσο υπάρχουν θέσεις.'
+        : 'Όταν ένας πελάτης ζητήσει τραπέζι, το αίτημα εμφανίζεται εδώ για να το επιβεβαιώσετε.'],
+      day: ['Καμία κράτηση αυτή την ημέρα', ''],
+    }[rv.view];
+    return `<div class="ar-empty"><span class="ar-empty-ic">${icon(requests ? 'check' : 'calendar', 24)}</span><b>${title}</b>
+      ${text ? `<p>${text}</p>` : ''}
+      ${['today', 'week'].includes(rv.view) && settings.bookingUrl ? `<button type="button" class="btn secondary sm" data-copy-booking>${icon('copy', 15)} Αντιγραφή συνδέσμου κρατήσεων</button>` : ''}</div>`;
+  }
+
+  body.innerHTML = `
+    ${requests ? '' : `<div class="stats ar-stats">
+      <div class="stat"><div class="l">Κρατήσεις</div><div class="v">${live.length}</div></div>
+      <div class="stat"><div class="l">Άτομα</div><div class="v">${guests}</div></div>
+      <div class="stat ${list.some((r) => r.status === 'pending') ? 'warn' : ''}"><div class="l">Εκκρεμή</div><div class="v">${list.filter((r) => r.status === 'pending').length}</div></div>
+    </div>`}
+    ${days.length ? days.map(dayBlock).join('') : emptyState()}`;
+  $$('[data-rv]', body).forEach((b) => b.onclick = () => reservationAction(b.dataset.rv, rvList.find((r) => r.id === Number(b.dataset.id)), b));
+  $('[data-copy-booking]', body)?.addEventListener('click', copyBookingUrl);
+}
+
+function reservationRow(r) {
+  const [label, color] = RES_STATUS[r.status] || [r.status, 'gray'];
+  const tel = r.phone.replace(/[^\d+]/g, '');
+  const btn = (kind, cls, ic, text) => `<button type="button" class="btn ${cls} sm" data-rv="${kind}" data-id="${r.id}">${ic ? icon(ic, 15) : ''}${text}</button>`;
+  const acts = {
+    pending: btn('decline', 'danger', 'x', 'Απόρριψη') + btn('confirmed', 'success', 'check', 'Επιβεβαίωση'),
+    confirmed: btn('arrived', '', '', 'Ήρθαν') + btn('no_show', 'secondary', '', 'Δεν ήρθαν') + btn('cancel', 'ghost', '', 'Ακύρωση'),
+    arrived: btn('undo', 'ghost', 'undo', 'Αναίρεση'),
+    no_show: btn('undo', 'ghost', 'undo', 'Αναίρεση'),
+  }[r.status] || '';
+  return `<article class="ar-row s-${r.status} ${isLive(r) ? '' : 'off'} ${acts ? '' : 'edit-only'}">
+    <div class="ar-when"><span class="ar-time">${timeHtml(r.time)}</span>
+      <span class="ar-party">${icon('users', 14)}${r.party}<span class="ar-sr"> ${r.party === 1 ? 'άτομο' : 'άτομα'}</span></span></div>
+    <div class="ar-who">
+      <div class="ar-name"><b>${esc(r.name)}</b>
+        <span class="badge ${color}">${r.status === 'cancelled' && r.handledBy === 'guest' ? 'Ακυρώθηκε από τον πελάτη' : label}</span>
+        ${r.source === 'staff' ? `<span class="badge gray">${icon('phone', 12)}Τηλεφωνική</span>` : ''}</div>
+      <div class="ar-meta">
+        ${r.tableLabel ? `<span>${icon('utensils', 14)}${esc(spotName(r.tableKind, r.tableLabel))}</span>` : ''}
+        ${r.phone ? `<a href="tel:${esc(tel)}">${icon('phone', 14)}${esc(r.phone)}</a>` : ''}
+        ${r.email ? `<a href="mailto:${esc(r.email)}">${icon('message', 14)}${esc(r.email)}</a>` : ''}
+        ${r.status === 'pending' && r.createdAt ? `<span>${icon('clock', 14)}${timeAgo(r.createdAt)}</span>` : ''}
+      </div>
+      ${r.note ? `<p class="ar-note">${esc(r.note)}</p>` : ''}
+      ${r.reply ? `<p class="ar-reply"><span>Μήνυμα προς τον πελάτη</span>${esc(r.reply)}</p>` : ''}
+    </div>
+    <div class="ar-acts">${acts}<button type="button" class="mini" data-rv="edit" data-id="${r.id}" title="Επεξεργασία" aria-label="Επεξεργασία">${icon('edit', 15)}</button></div>
+  </article>`;
+}
+
+async function reservationAction(kind, r, button) {
+  if (!r) return;
+  if (kind === 'edit') return reservationSheet(r);
+  if (kind === 'decline') return declineSheet(r);
+  if (kind === 'cancel' && !confirm('Ακύρωση της κράτησης; Ο πελάτης ενημερώνεται με e-mail, αν το έδωσε.')) return;
+  const status = { cancel: 'cancelled', undo: 'confirmed' }[kind] || kind;
+  button.disabled = true;
+  try {
+    await api(`/api/staff/reservations/${r.id}`, { method: 'PUT', body: { status } });
+    toast(kind === 'undo' ? 'Αναιρέθηκε' : RES_DONE[status] || 'Αποθηκεύτηκε', 'ok');
+  } catch (e) { toast(e.message, 'err'); }
+  drawReservations();
+}
+
+// Declining a request, with an optional word to the guest (their booking page and e-mail show it).
+function declineSheet(r) {
+  const { el, close } = sheet(`
+    <div class="sheet-head"><h2>Απόρριψη κράτησης</h2><button class="icon-btn" data-close aria-label="Κλείσιμο">${icon('x')}</button></div>
+    <p class="ar-sheet-sub"><b>${esc(r.name)}</b> · ${esc(dayName(r.day, { weekday: 'short', day: 'numeric', month: 'short' }))} · ${esc(timeText(r.time))} · ${people(r.party)}</p>
+    <label class="field"><span>Μήνυμα προς τον πελάτη (προαιρετικό)</span>
+      <textarea class="input" id="dReply" rows="3" maxlength="300" placeholder="${esc(en('Π.χ. Είμαστε γεμάτοι εκείνη την ώρα, αλλά έχουμε τραπέζι λίγο αργότερα.'))}"></textarea></label>
+    <p class="muted small">Ο πελάτης το βλέπει στη σελίδα της κράτησής του και στο e-mail, αν το έδωσε.</p>
+    <div class="row"><button type="button" class="btn secondary" data-close>Πίσω</button><button type="button" class="btn danger" id="dGo">${icon('x', 16)} Απόρριψη</button></div>`);
+  $('#dGo', el).onclick = async () => {
+    try {
+      await api(`/api/staff/reservations/${r.id}`, { method: 'PUT', body: { status: 'declined', reply: $('#dReply', el).value.trim() } });
+      close(); toast(RES_DONE.declined, 'ok'); drawReservations();
+    } catch (e) { toast(e.message, 'err'); }
+  };
+}
+
+// The venue's spots a booking can be given (active, not the pick-up counter).
+async function bookingSpots() {
+  rvSpots ||= (await api('/api/admin/tables').catch(() => [])).filter((t) => t.active && t.kind !== 'takeaway');
+  return rvSpots;
+}
+
+// A booking taken by phone (new) or a change to one (edit): day, time, party, contact, table and a word to the guest.
+async function reservationSheet(r = null) {
+  const spots = await bookingSpots();
+  const day0 = r?.day || (['week', 'requests'].includes(rv.view) ? venueToday() : rvRange()[0]);
+  const spotOptions = [...spots.map((t) => [t.id, `${spotName(t.kind, t.label)}${t.zone ? ` · ${t.zone}` : ''}`]),
+    ...(r?.tableId && !spots.some((t) => t.id === r.tableId) ? [[r.tableId, spotName(r.tableKind, r.tableLabel)]] : [])];
+  const { el, close } = sheet(`
+    <div class="sheet-head"><h2>${r ? 'Επεξεργασία κράτησης' : 'Νέα κράτηση'}</h2><button class="icon-btn" data-close aria-label="Κλείσιμο">${icon('x')}</button></div>
+    ${r ? `<p class="ar-sheet-sub"><span class="badge ${(RES_STATUS[r.status] || [])[1] || 'gray'}">${(RES_STATUS[r.status] || [r.status])[0]}</span>
+        ${r.source === 'staff' ? 'Τηλεφωνική' : 'Από τον πελάτη'} · <a href="/b/${encodeURIComponent(r.code)}" target="_blank" rel="noopener">Η σελίδα της κράτησης</a></p>`
+      : '<p class="ar-sheet-sub">Από το τηλέφωνο ή από κοντά: η κράτηση είναι επιβεβαιωμένη αμέσως. Με e-mail, ο πελάτης παίρνει και επιβεβαίωση.</p>'}
+    <div class="ar-pair">
+      <label class="field"><span>Ημέρα</span><input class="input" type="date" id="fDay" value="${esc(day0)}" required></label>
+      <label class="field"><span>Ώρα</span><input class="input" type="time" id="fTime" value="${esc(r?.time || '')}" required></label>
+    </div>
+    <div class="ar-tchips" id="fTimes" role="group" aria-label="Ώρες κρατήσεων"></div>
+    <div class="ar-pair">
+      <div class="field"><span class="lbl" id="fPartyL">Άτομα</span>
+        <div class="ar-step"><button type="button" class="icon-btn" data-step="-1" aria-label="Λιγότερα άτομα">${icon('minus', 16)}</button>
+          <input class="input" type="number" id="fParty" min="1" max="200" inputmode="numeric" value="${r?.party || 2}" aria-labelledby="fPartyL">
+          <button type="button" class="icon-btn" data-step="1" aria-label="Περισσότερα άτομα">${icon('plus', 16)}</button></div></div>
+      <label class="field"><span>Θέση</span><select class="input" id="fTable"><option value="">Χωρίς θέση</option>
+        ${spotOptions.map(([id, l]) => `<option value="${id}" ${r?.tableId === id ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
+    </div>
+    <div class="two">
+      <label class="field"><span>Όνομα</span><input class="input" id="fName" maxlength="60" autocomplete="off" value="${esc(r?.name || '')}"></label>
+      <label class="field"><span>Τηλέφωνο</span><input class="input" id="fPhone" type="tel" maxlength="30" autocomplete="off" value="${esc(r?.phone || '')}"></label>
+    </div>
+    <label class="field"><span>E-mail (προαιρετικό)</span><input class="input" id="fEmail" type="email" maxlength="120" autocomplete="off" value="${esc(r?.email || '')}"></label>
+    <label class="field"><span>Σημείωση</span><textarea class="input" id="fNote" rows="2" maxlength="300" placeholder="${esc(en('Π.χ. γενέθλια, καρεκλάκι για μωρό, τραπέζι έξω'))}">${esc(r?.note || '')}</textarea></label>
+    ${r ? `<label class="field"><span>Μήνυμα προς τον πελάτη</span><textarea class="input" id="fReply" rows="2" maxlength="300">${esc(r.reply || '')}</textarea>
+      <small class="ar-hint">Το βλέπει στη σελίδα της κράτησής του.</small></label>` : ''}
+    <button type="button" class="btn block" id="fSave">${r ? 'Αποθήκευση' : `${icon('check', 17)} Καταχώριση κράτησης`}</button>`);
+  el.classList.add('ar-sheet');
+
+  // The arrival times of the chosen day by the rules; a time already full for this party is marked.
+  const drawTimes = async () => {
+    const box = $('#fTimes', el);
+    const day = $('#fDay', el).value;
+    if (!day) { box.innerHTML = ''; return; }
+    const d = await api(`/api/staff/reservations?from=${day}`).catch(() => null);
+    if (!d || $('#fDay', el)?.value !== day) return;
+    const party = Number($('#fParty', el).value) || 1;
+    const held = {};
+    for (const x of d.list) if (['pending', 'confirmed', 'arrived'].includes(x.status) && x.id !== r?.id) held[x.time] = (held[x.time] || 0) + x.party;
+    box.innerHTML = d.times.map((t) => {
+      const full = d.capacity && (held[t] || 0) + party > d.capacity;
+      return `<button type="button" class="chip ${$('#fTime', el).value === t ? 'active' : ''} ${full ? 'full' : ''}" data-t="${t}"
+        ${full ? 'title="Πλήρες"' : ''}>${esc(timeText(t))}</button>`;
+    }).join('');
+    $$('[data-t]', box).forEach((b) => b.onclick = () => {
+      $('#fTime', el).value = b.dataset.t;
+      $$('[data-t]', box).forEach((x) => x.classList.toggle('active', x === b));
+    });
+    // The chosen time in sight (the row scrolls sideways).
+    const on = $('.active', box);
+    if (on) box.scrollLeft = on.offsetLeft - (box.clientWidth - on.offsetWidth) / 2;
+  };
+  $('#fDay', el).onchange = drawTimes;
+  $('#fTime', el).oninput = () => $$('#fTimes [data-t]', el).forEach((x) => x.classList.toggle('active', x.dataset.t === $('#fTime', el).value));
+  $$('[data-step]', el).forEach((b) => b.onclick = () => {
+    const inp = $('#fParty', el);
+    inp.value = Math.min(200, Math.max(1, (Number(inp.value) || 0) + Number(b.dataset.step)));
+    drawTimes();
+  });
+  $('#fParty', el).onchange = drawTimes;
+  drawTimes();
+
+  $('#fSave', el).onclick = async () => {
+    const body = {
+      day: $('#fDay', el).value, time: $('#fTime', el).value, party: Number($('#fParty', el).value), name: $('#fName', el).value.trim(),
+      phone: $('#fPhone', el).value.trim(), email: $('#fEmail', el).value.trim(), note: $('#fNote', el).value.trim(),
+      tableId: Number($('#fTable', el).value) || null, ...(r ? { reply: $('#fReply', el).value.trim() } : {}),
+    };
+    if (!body.day) return toast('Μη έγκυρη ημερομηνία', 'err');
+    if (!body.time) return toast('Μη έγκυρη ώρα', 'err');
+    if (!(body.party >= 1)) return toast('Μη έγκυρος αριθμός ατόμων', 'err');
+    if (body.name.length < 2) return toast('Γράψτε το όνομα της κράτησης', 'err');
+    const button = $('#fSave', el);
+    button.disabled = true;
+    try {
+      await api(r ? `/api/staff/reservations/${r.id}` : '/api/staff/reservations', { method: r ? 'PUT' : 'POST', body });
+      close();
+      toast(r ? 'Αποθηκεύτηκε' : 'Η κράτηση καταχωρίστηκε', 'ok');
+      // A new booking is shown on its day.
+      if (!r && $('#rvDay') && !(rv.view === 'week' && body.day >= venueToday() && body.day <= addDay(venueToday(), 6))) {
+        const today = venueToday();
+        rv.view = body.day === today ? 'today' : body.day === addDay(today, 1) ? 'tomorrow' : 'day';
+        rv.day = body.day;
+        $$('[data-view]').forEach((b) => { b.classList.toggle('active', b.dataset.view === rv.view); b.setAttribute('aria-pressed', b.dataset.view === rv.view); });
+        $('#rvDay').value = body.day;
+      }
+      drawReservations();
+    } catch (e) { toast(e.message, 'err'); button.disabled = false; }
+  };
+}
+
+async function copyBookingUrl() {
+  try { await navigator.clipboard.writeText(settings.bookingUrl); toast('Ο σύνδεσμος αντιγράφηκε', 'ok'); } catch { $('#rsUrl')?.select(); }
+}
+
+// Before reservations are on: what the guests and the owner get.
+function reservationIntro() {
+  return `<section class="ar-intro">
+    <span class="ar-intro-ic" aria-hidden="true">${icon('calendar', 28)}</span>
+    <div class="ar-intro-text">
+      <h2>Κρατήσεις τραπεζιών από το κινητό</h2>
+      <p class="lead">Οι πελάτες κλείνουν τραπέζι μόνοι τους, ακόμη και όταν είστε κλειστά. Εσείς βλέπετε κάθε κράτηση εδώ και την επιβεβαιώνετε με ένα πάτημα.</p>
+      <ul>
+        <li>${icon('link', 17)}<span><b>Σελίδα κρατήσεων</b> στην αρχική οθόνη του μενού, και σύνδεσμος για Instagram, Google και το site σας.</span></li>
+        <li>${icon('message', 17)}<span><b>E-mail στον πελάτη</b> όταν επιβεβαιώνετε, αλλάζετε ή ακυρώνετε την κράτηση.</span></li>
+        <li>${icon('bell', 17)}<span><b>Ειδοποίηση με ήχο</b> για κάθε νέα κράτηση, εδώ και στο κινητό σας.</span></li>
+      </ul>
+      <div class="ar-intro-go"><button type="button" class="btn" id="rsStart">${icon('check', 17)} Ενεργοποίηση κρατήσεων</button>
+        <span class="muted small">Ώρες και κανόνες ρυθμίζονται παρακάτω, τώρα ή αργότερα.</span></div>
+    </div>
+  </section>`;
+}
+
+// E.g. "13:00–16:00, Πα Σα 19:00–23:00 · Επιβεβαίωση από εσάς · έως 8 άτομα".
+// One line under the settings title: the times (12-hour in the United States), how bookings are confirmed, the party limit.
+// Each part is its own text, so the English translation keeps the middle dots as they are.
+const rsSummary = (rs) => [rs.hours.map((w) => {
+  const days = w.days.length && w.days.length < 7 ? `${w.days.map((d) => DAY_SHORT[d - 1]).join(' ')} ` : '';
+  return `${days}${timeText(w.from)}–${timeText(w.to)}`;
+}).join(', '), rs.auto ? 'Αυτόματη επιβεβαίωση' : 'Επιβεβαίωση από εσάς', `Παρέες έως ${people(rs.maxParty)}`]
+  .filter(Boolean).map((t) => `<span>${esc(t)}</span>`).join(' · ');
+
+function reservationSettingsPanel(rs, open) {
+  const leads = LEAD_OPTIONS.some(([v]) => v === rs.lead) ? LEAD_OPTIONS : [...LEAD_OPTIONS, [rs.lead, `${rs.lead}′`]].sort((a, b) => a[0] - b[0]);
+  return `<details class="panel ar-set" id="rsPanel" ${open ? 'open' : ''}>
+    <summary><span class="ar-set-ic">${icon('sliders', 18)}</span>
+      <span class="grow"><b>Ρυθμίσεις κρατήσεων</b><span class="muted small">${rs.enabled ? rsSummary(rs) : 'Ώρες άφιξης, άτομα, κλειστές ημέρες, σύνδεσμος'}</span></span>
+      ${icon('chevron', 18, 'ar-chev')}</summary>
+    <div class="ar-set-body">
+      <label class="switch"><input type="checkbox" id="rsOn" ${rs.enabled ? 'checked' : ''}>
+        <span><b>Δέχομαι κρατήσεις από το Kalimenu</b><br><span class="muted small">Οι πελάτες κλείνουν τραπέζι από την αρχική οθόνη του μενού και από τον σύνδεσμο κρατήσεων.</span></span></label>
+      <label class="switch"><input type="checkbox" id="rsAuto" ${rs.auto ? 'checked' : ''}>
+        <span><b>Αυτόματη επιβεβαίωση</b><br><span class="muted small">Κάθε κράτηση επιβεβαιώνεται αμέσως όσο υπάρχουν θέσεις. Χωρίς αυτήν, κάθε αίτημα περιμένει να το επιβεβαιώσετε εσείς.</span></span></label>
+
+      <h4 class="ar-h">Ώρες άφιξης</h4>
+      <p class="muted small ar-p">Από την πρώτη έως την τελευταία ώρα που μπορεί να έρθει κάποιος, χωρίς να περνά τα μεσάνυχτα. Χωρίς ημέρες = κάθε μέρα.</p>
+      <div id="rsWins"></div>
+      <button type="button" class="btn secondary sm" id="rsAddWin">${icon('plus', 15)} Προσθήκη ωραρίου</button>
+
+      <h4 class="ar-h">Κανόνες</h4>
+      <div class="ar-grid">
+        <label class="field"><span>Ώρες ανά</span><select class="input" id="rsSlot">
+          ${[15, 30, 60].map((m) => `<option value="${m}" ${rs.slot === m ? 'selected' : ''}>${m === 60 ? '1 ώρα' : `${m} λεπτά`}</option>`).join('')}</select>
+          <small class="ar-hint">Π.χ. ανά 30 λεπτά: ${['20:00', '20:30', '21:00'].map(timeText).join(', ')}</small></label>
+        <label class="field"><span>Μέγιστο άτομα ανά κράτηση</span><input class="input" type="number" id="rsMax" min="1" max="50" value="${rs.maxParty}">
+          <small class="ar-hint">Οι μεγαλύτερες παρέες σας τηλεφωνούν.</small></label>
+        <label class="field"><span>Άτομα ανά ώρα άφιξης</span><input class="input" type="number" id="rsCap" min="0" max="2000" value="${rs.capacity}">
+          <small class="ar-hint">Πόσοι χωρούν να έρθουν την ίδια ώρα. 0 σημαίνει χωρίς όριο.</small></label>
+        <label class="field"><span>Ελάχιστη προειδοποίηση</span><select class="input" id="rsLead">
+          ${leads.map(([v, l]) => `<option value="${v}" ${rs.lead === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
+          <small class="ar-hint">Πόσο νωρίτερα πρέπει να κλείσει κανείς.</small></label>
+        <label class="field"><span>Ημέρες μπροστά</span><input class="input" type="number" id="rsAhead" min="1" max="365" value="${rs.ahead}">
+          <small class="ar-hint">Έως πόσες ημέρες νωρίτερα δέχεστε κρατήσεις.</small></label>
+      </div>
+
+      <h4 class="ar-h">Κλειστές ημερομηνίες</h4>
+      <p class="muted small ar-p">Αργίες ή ιδιωτικές εκδηλώσεις: αυτές τις ημέρες δεν δέχεστε κρατήσεις.</p>
+      <div class="ar-closed-add"><input class="input" type="date" id="rsClosedDay" min="${venueToday()}" aria-label="Κλειστή ημερομηνία">
+        <button type="button" class="btn secondary sm" id="rsClosedAdd">${icon('plus', 15)} Προσθήκη</button></div>
+      <div class="ar-closed" id="rsClosed"></div>
+
+      <h4 class="ar-h">Σημείωμα για τους πελάτες</h4>
+      <label class="field"><span class="ar-sr">Σημείωμα για τους πελάτες</span>
+        <textarea class="input" id="rsNote" rows="2" maxlength="300" placeholder="${esc(en('Π.χ. πόση ώρα κρατάτε το τραπέζι ή πότε να σας τηλεφωνούν οι μεγάλες παρέες.'))}">${esc(rs.note)}</textarea>
+        <small class="ar-hint">Εμφανίζεται στη σελίδα κρατήσεων, πάνω από τη φόρμα.</small></label>
+
+      <h4 class="ar-h">Σύνδεσμος κρατήσεων</h4>
+      <p class="muted small ar-p">Βάλτε τον στο Instagram, στο Google Maps και στο site σας. Από το μενού οι πελάτες βρίσκουν την κράτηση στην αρχική οθόνη.</p>
+      <div class="copy-row"><input class="input" id="rsUrl" readonly value="${esc(settings.bookingUrl || '')}" aria-label="Σύνδεσμος κρατήσεων">
+        <button type="button" class="btn secondary sm" id="rsCopy">${icon('copy', 15)} Αντιγραφή</button>
+        <a class="btn secondary sm" href="${esc(settings.bookingUrl || '#')}" target="_blank" rel="noopener">${icon('external', 15)} Άνοιγμα</a></div>
+
+      <div class="ar-save"><button type="button" class="btn" id="rsSave">Αποθήκευση</button></div>
+    </div>
+  </details>`;
+}
+
+function bindReservationSettings(rs) {
+  const today = venueToday();
+  let wins = rs.hours.length ? rs.hours.map((w) => ({ ...w })) : [{ days: [], from: '19:00', to: '23:00' }];
+  let closed = rs.closed.filter((d) => d >= today);
+  const readWins = () => { wins = $$('#rsWins .ar-win').map((row) => readWindow(row)); return wins; };
+  const drawWins = () => {
+    $('#rsWins').innerHTML = wins.map((w, i) => `<div class="ar-win">${windowEditor(`rsw${i}`, w, { hint: false })}
+      ${wins.length > 1 ? `<button type="button" class="mini" data-rmw="${i}" title="Αφαίρεση" aria-label="Αφαίρεση">${icon('trash', 15)}</button>` : ''}</div>`).join('');
+    $('#rsAddWin').hidden = wins.length >= 6;
+    $$('[data-rmw]').forEach((b) => b.onclick = () => { readWins(); wins.splice(Number(b.dataset.rmw), 1); drawWins(); });
+  };
+  const drawClosed = () => {
+    $('#rsClosed').innerHTML = closed.map((d) => `<span class="chip">${esc(dayName(d, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }))}
+      <button type="button" data-rmc="${d}" aria-label="Αφαίρεση" title="Αφαίρεση">${icon('x', 13)}</button></span>`).join('')
+      || '<span class="muted small">Καμία κλειστή ημερομηνία.</span>';
+    $$('[data-rmc]').forEach((b) => b.onclick = () => { closed = closed.filter((d) => d !== b.dataset.rmc); drawClosed(); });
+  };
+  drawWins();
+  drawClosed();
+  $('#rsAddWin').onclick = () => { readWins(); wins.push({ days: [], from: '19:00', to: '23:00' }); drawWins(); };
+  $('#rsClosedAdd').onclick = () => {
+    const d = $('#rsClosedDay').value;
+    if (!d) return $('#rsClosedDay').focus();
+    if (!closed.includes(d)) closed = [...closed, d].sort();
+    $('#rsClosedDay').value = '';
+    drawClosed();
+  };
+  $('#rsCopy').onclick = copyBookingUrl;
+
+  async function save() {
+    const hours = readWins();
+    if (!hours.length || hours.some((w) => !w.from || !w.to || w.to < w.from)) {
+      return toast('Συμπληρώστε τις ώρες άφιξης: η τελευταία ώρα πρέπει να είναι μετά την πρώτη και πριν τα μεσάνυχτα.', 'err');
+    }
+    const reservations = {
+      enabled: $('#rsOn').checked, auto: $('#rsAuto').checked, hours, slot: Number($('#rsSlot').value),
+      maxParty: Number($('#rsMax').value) || rs.maxParty, capacity: Math.max(0, Number($('#rsCap').value) || 0),
+      lead: Number($('#rsLead').value), ahead: Number($('#rsAhead').value) || rs.ahead, closed, note: $('#rsNote').value.trim(),
+    };
+    try {
+      settings = await api('/api/admin/settings', { method: 'PUT', body: { reservations } });
+      toast(reservations.enabled && !rs.enabled ? 'Οι κρατήσεις ενεργοποιήθηκαν' : 'Οι ρυθμίσεις κρατήσεων αποθηκεύτηκαν', 'ok');
+      renderReservations();
+      refreshPending();
+    } catch (e) { toast(e.message, 'err'); }
+  }
+  $('#rsSave').onclick = save;
+  // From the intro: one tap turns reservations on, with what the form below shows.
+  $('#rsStart')?.addEventListener('click', () => { $('#rsOn').checked = true; save(); });
 }
 
 // ---------------------------------------------------------------------------
@@ -247,6 +758,7 @@ function setupChecklist(spots, menu, stats) {
     [spots.length > 0, 'Θέσεις και QR', `${spots.length} θέσεις. Τυπώστε τα QR σε αυτοκόλλητα ή επιτραπέζιες κάρτες.`, 'tables'],
     [false, 'Το προσωπικό σας', 'Στείλτε στους σερβιτόρους τον σύνδεσμο σύνδεσης και το PIN τους.', 'settings'],
     [stats.orders > 0, 'Δοκιμαστική παραγγελία', 'Σκανάρετε ένα QR με το κινητό σας και στείλτε μια παραγγελία.', 'dash'],
+    [!!settings.reservations?.enabled, 'Κρατήσεις τραπεζιών (προαιρετικό)', 'Οι πελάτες κλείνουν τραπέζι από το μενού και εσείς επιβεβαιώνετε με ένα πάτημα.', 'reservations'],
     // Phone payments (Viva) are offered in Greece only for now.
     ...(L10N.market === 'us' ? [] : [[settings.payments?.provider !== 'off', 'Πληρωμές από το κινητό (προαιρετικό)',
       settings.payments?.isv?.accountId && !settings.payments?.isv?.merchantId ? 'Ολοκληρώστε την εγγραφή σας στη Viva.'
@@ -1198,7 +1710,8 @@ function renderStore() {
       <label class="field"><span>Facebook (URL)</span><input class="input" id="facebook" value="${esc(r.facebook || '')}"></label>
       <label class="field"><span>TikTok (URL)</span><input class="input" id="tiktok" value="${esc(r.tiktok || '')}"></label>
       <label class="field"><span>Ιστοσελίδα</span><input class="input" id="website" value="${esc(r.website || '')}" placeholder="https://"></label>
-      <label class="field"><span>Σύνδεσμος κρατήσεων</span><input class="input" id="bookingUrl" value="${esc(r.bookingUrl || '')}" placeholder="https://"></label>
+      <label class="field"><span>Εξωτερικός σύνδεσμος κρατήσεων</span><input class="input" id="bookingUrl" value="${esc(r.bookingUrl || '')}" placeholder="https://">
+        <small class="ar-hint">Χρησιμοποιείται μόνο όταν είναι απενεργοποιημένες οι κρατήσεις του Kalimenu (καρτέλα Κρατήσεις).</small></label>
       <label class="field"><span>Σύνδεσμος delivery (efood, Wolt, Box…)</span><input class="input" id="deliveryUrl" value="${esc(r.deliveryUrl || '')}" placeholder="https://"></label>
     </div>
     <h3>Στοιχεία απόδειξης</h3>
@@ -1244,7 +1757,8 @@ function welcomePanel() {
   return `<div class="panel narrow" id="welcomePanel">
     <h3>Αρχική οθόνη μετά το QR</h3>
     <p class="muted small" style="margin-top:0">Ο πελάτης βλέπει πρώτα μια σελίδα καλωσορίσματος: διαλέγει γλώσσα, ανοίγει το μενού ή πατά ένα από τα κουμπιά
-      (σερβιτόρος, λογαριασμός, πακέτο, αξιολόγηση, Wi-Fi κ.ά.). Κάθε κουμπί εμφανίζεται μόνο όταν υπάρχει το αντίστοιχο στοιχείο.</p>
+      (σερβιτόρος, λογαριασμός, πακέτο, αξιολόγηση, Wi-Fi κ.ά.). Κάθε κουμπί εμφανίζεται μόνο όταν υπάρχει το αντίστοιχο στοιχείο.
+      Η «Κράτηση» εμφανίζεται όταν δέχεστε κρατήσεις από το Kalimenu ή όταν έχετε βάλει εξωτερικό σύνδεσμο κρατήσεων.</p>
     <label class="switch"><input type="checkbox" id="wOn" ${w.enabled !== false ? 'checked' : ''}> Εμφάνιση αρχικής οθόνης πριν από το μενού</label>
     ${i18nEditor([{ key: 'message', label: 'Μήνυμα καλωσορίσματος (προαιρετικό)', textarea: true, max: 200 }], w)}
     <div class="lbl" style="font-weight:700;margin:.4rem 0 .4rem">Κουμπιά</div>
@@ -1277,6 +1791,132 @@ function bindWelcome() {
       toast('Αποθηκεύτηκε', 'ok');
     } catch (err) { toast(err.message, 'err'); }
   };
+}
+
+// ---------------------------------------------------------------------------
+// The admin app on the owner's phone: added to the home screen from the browser, signed in for weeks, with
+// notifications about what the owner chooses (Settings), and a hint on the dashboard until both are done.
+// ---------------------------------------------------------------------------
+const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const isAndroid = () => /Android/i.test(navigator.userAgent);
+const DEFAULT_TOPICS = ['reservations', 'orders', 'reviews'];
+const TOPIC_LABELS = { reservations: ['Κρατήσεις', 'νέες και ακυρώσεις'], orders: ['Παραγγελίες', 'για έγκριση και παραλαβή'],
+  calls: ['Κλήσεις σερβιτόρου και λογαριασμού', ''], reviews: ['Αξιολογήσεις πελατών', ''] };
+// The Share and "Add to Home Screen" symbols of Safari, as the owner sees them on the iPhone.
+const SAFARI_SHARE = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+  <path d="M12 3v12"/><path d="m7.5 7.5 4.5-4.5 4.5 4.5"/><path d="M8 10H6.5A1.5 1.5 0 0 0 5 11.5v8A1.5 1.5 0 0 0 6.5 21h11a1.5 1.5 0 0 0 1.5-1.5v-8a1.5 1.5 0 0 0-1.5-1.5H16"/></svg>`;
+const SAFARI_ADD = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+  <rect x="3.5" y="3.5" width="17" height="17" rx="4"/><path d="M12 8.5v7M8.5 12h7"/></svg>`;
+
+function appPanel() {
+  return `<div class="panel narrow pwa" id="appPanel">
+    <h3>Εφαρμογή και ειδοποιήσεις</h3>
+    <p class="muted small" style="margin-top:0">Η Διαχείριση στο κινητό σας σαν εφαρμογή: ανοίγει με ένα πάτημα και σας ειδοποιεί για κάθε νέα κράτηση, ακόμη και με κλειδωμένη οθόνη.</p>
+    <div class="pwa-grid"><section class="pwa-card" id="pwaInstall" aria-labelledby="pwaInstallT"></section>
+      <section class="pwa-card" id="pwaPush" aria-labelledby="pwaPushT"></section></div>
+    <p class="pwa-stay">${icon('lock', 15)}<span>Σε αυτή τη συσκευή μένετε συνδεδεμένοι, αρκεί να ανοίγετε την εφαρμογή τουλάχιστον μία φορά τον μήνα.</span></p>
+  </div>`;
+}
+
+const pwaHead = (id, ic, title, badge) => `<div class="pwa-head"><span class="pwa-ic">${icon(ic, 19)}</span>
+  <div><b id="${id}">${title}</b>${badge ? `<span class="badge ${badge[1]}">${badge[0]}</span>` : ''}</div></div>`;
+
+// Install: the browser's own offer where there is one, the steps of Safari on the iPhone, or where to find it.
+function drawInstallCard() {
+  const box = document.getElementById('pwaInstall');
+  if (!box) return;
+  let html;
+  if (isStandalone()) {
+    html = `${pwaHead('pwaInstallT', 'phonePay', 'Εφαρμογή στο κινητό', ['Εγκατεστημένη', 'green'])}
+      <p>Ανοίγετε τη Διαχείριση από το εικονίδιο στην οθόνη σας, σαν κάθε άλλη εφαρμογή.</p>`;
+  } else if (installPrompt) {
+    html = `${pwaHead('pwaInstallT', 'phonePay', 'Εφαρμογή στο κινητό')}
+      <p>Μπαίνει στην οθόνη σας με ένα πάτημα, χωρίς App Store ή Google Play.</p>
+      <button type="button" class="btn sm" id="pwaInstallBtn">${icon('plus', 16)} Εγκατάσταση εφαρμογής</button>`;
+  } else if (isIOS()) {
+    html = `${pwaHead('pwaInstallT', 'phonePay', 'Εφαρμογή στο iPhone')}
+      <ol class="pwa-steps">
+        <li><span class="pwa-n">1</span><span>Στο Safari πατήστε <span class="pwa-key">${SAFARI_SHARE}</span> <b>Κοινοποίηση</b>.</span></li>
+        <li><span class="pwa-n">2</span><span>Διαλέξτε <span class="pwa-key">${SAFARI_ADD}</span> <b>Προσθήκη στην οθόνη Αφετηρίας</b>.</span></li>
+        <li><span class="pwa-n">3</span><span>Ανοίξτε τη Διαχείριση από το νέο εικονίδιο <b>Admin</b> και ενεργοποιήστε εκεί τις ειδοποιήσεις.</span></li>
+      </ol>`;
+  } else {
+    html = `${pwaHead('pwaInstallT', 'phonePay', 'Εφαρμογή στο κινητό')}
+      <p>${isAndroid() ? 'Στο Chrome ανοίξτε το μενού ⋮ και πατήστε «Εγκατάσταση εφαρμογής» ή «Προσθήκη στην αρχική οθόνη».'
+        : 'Ανοίξτε αυτή τη σελίδα στο κινητό σας και προσθέστε τη στην αρχική οθόνη. Στον υπολογιστή, το Chrome και το Edge την εγκαθιστούν από το εικονίδιο στη γραμμή διευθύνσεων.'}</p>`;
+  }
+  box.innerHTML = html;
+  const btn = document.getElementById('pwaInstallBtn');
+  if (btn) {
+    btn.onclick = async () => {
+      const offer = installPrompt;
+      if (!offer) return;
+      offer.prompt();
+      const choice = await offer.userChoice.catch(() => ({}));
+      if (choice.outcome === 'accepted') installPrompt = null;
+      drawInstallCard();
+    };
+  }
+}
+
+// Notifications of this device: on or off, what they are about, and what to do when the browser blocks them.
+async function drawPushCard() {
+  if (!$('#pwaPush')) return;
+  const state = await pushState().catch(() => 'unsupported');
+  const saved = state === 'on' ? await pushTopics().catch(() => null) : null;
+  const chosen = Array.isArray(saved) ? saved : DEFAULT_TOPICS;
+  const box = $('#pwaPush');
+  if (!box) return;
+  const BADGE = { on: ['Ενεργές', 'green'], off: ['Ανενεργές', 'gray'], denied: ['Μπλοκαρισμένες', 'red'], install: ['Πρώτα η εφαρμογή', 'amber'],
+    unsupported: ['Δεν υποστηρίζονται', 'gray'] };
+  const TEXT = {
+    on: 'Έρχονται σε αυτή τη συσκευή, ακόμη και με κλειδωμένη οθόνη. Διαλέξτε για τι θέλετε να ειδοποιείστε.',
+    off: 'Διαλέξτε για τι θέλετε να ειδοποιείστε σε αυτή τη συσκευή. Έρχονται ακόμη και με κλειδωμένη οθόνη.',
+    denied: 'Οι ειδοποιήσεις είναι μπλοκαρισμένες για αυτή τη σελίδα. Επιτρέψτε τις από το εικονίδιο δίπλα στη διεύθυνση ή από τις ρυθμίσεις ειδοποιήσεων του κινητού, και ανοίξτε ξανά τη σελίδα.',
+    install: 'Στο iPhone οι ειδοποιήσεις έρχονται μόνο στην εφαρμογή. Προσθέστε πρώτα τη Διαχείριση στην οθόνη Αφετηρίας και ανοίξτε την από το εικονίδιο.',
+    unsupported: 'Αυτός ο browser δεν υποστηρίζει ειδοποιήσεις. Δοκιμάστε με Chrome, Edge, Firefox ή Safari.',
+  };
+  const topics = ['on', 'off'].includes(state) ? `<div class="pwa-topics" role="group" aria-label="Ειδοποιήσεις">${PUSH_TOPICS.map((k) => `<label>
+    <input type="checkbox" data-topic="${k}" ${chosen.includes(k) ? 'checked' : ''}><span><b>${TOPIC_LABELS[k][0]}</b>${TOPIC_LABELS[k][1] ? `<small>${TOPIC_LABELS[k][1]}</small>` : ''}</span></label>`).join('')}</div>` : '';
+  box.innerHTML = `${pwaHead('pwaPushT', 'bell', 'Ειδοποιήσεις', BADGE[state])}<p>${TEXT[state]}</p>${topics}
+    ${state === 'off' ? `<button type="button" class="btn sm" id="pushOn">${icon('bell', 16)} Ενεργοποίηση ειδοποιήσεων</button>` : ''}
+    ${state === 'on' ? '<button type="button" class="linklike small" id="pushOff">Απενεργοποίηση σε αυτή τη συσκευή</button>' : ''}`;
+  const picked = () => $$('[data-topic]', box).filter((c) => c.checked).map((c) => c.dataset.topic);
+  $('#pushOn', box)?.addEventListener('click', async (e) => {
+    e.currentTarget.disabled = true;
+    try {
+      // Straight from the tap: browsers ask for permission only in answer to one.
+      const next = await enablePush({ topics: picked() });
+      if (next === 'on') toast('Οι ειδοποιήσεις ενεργοποιήθηκαν', 'ok');
+    } catch { toast('Οι ειδοποιήσεις δεν ενεργοποιήθηκαν σε αυτή τη συσκευή', 'err'); }
+    drawPushCard();
+  });
+  if (state === 'on') {
+    $$('[data-topic]', box).forEach((c) => c.onchange = async () => {
+      try { await setPushTopics(picked()); toast('Αποθηκεύτηκε', 'ok'); } catch (err) { c.checked = !c.checked; toast(err.message, 'err'); }
+    });
+  }
+  $('#pushOff', box)?.addEventListener('click', async () => {
+    await disablePush().catch(() => {});
+    toast('Οι ειδοποιήσεις απενεργοποιήθηκαν σε αυτή τη συσκευή', 'ok');
+    drawPushCard();
+  });
+}
+
+// Dashboard: a small card until the app is installed and its notifications are on (or the owner closes it).
+async function appTip() {
+  try { if (localStorage.getItem('appTip') === 'hidden') return ''; } catch { /* private mode */ }
+  const push = await pushState().catch(() => 'unsupported');
+  const installed = isStandalone();
+  if (installed && ['on', 'unsupported'].includes(push)) return '';
+  const [title, text] = installed
+    ? ['Ειδοποιήσεις για νέες κρατήσεις', 'Ενεργοποιήστε τις ειδοποιήσεις σε αυτό το κινητό, για να μαθαίνετε αμέσως κάθε νέα κράτηση.']
+    : ['Η Διαχείριση στο κινητό σας', 'Προσθέστε τη στην οθόνη σας σαν εφαρμογή και ενεργοποιήστε τις ειδοποιήσεις: μαθαίνετε αμέσως κάθε νέα κράτηση, ακόμη και με κλειδωμένη οθόνη.'];
+  return `<div class="pwa-tip" id="appTip"><span class="pwa-ic">${icon(installed ? 'bell' : 'phonePay', 19)}</span>
+    <div class="pwa-tip-text"><b>${title}</b><p>${text}</p></div>
+    <a class="btn sm" href="?tab=settings" data-go="settings">Ρύθμιση</a>
+    <button type="button" class="icon-btn" id="hideAppTip" title="Κλείσιμο" aria-label="Κλείσιμο">${icon('x', 16)}</button></div>`;
 }
 
 // ---------------------------------------------------------------------------
@@ -1369,7 +2009,7 @@ function renderSettings() {
   const dbInfo = s.database === 'postgres'
     ? 'PostgreSQL (ορίζεται με τη μεταβλητή DATABASE_URL).'
     : 'SQLite, στο αρχείο <code>data/taverna.db</code> του server. Για online φιλοξενία ορίστε <code>DATABASE_URL</code> ώστε να χρησιμοποιηθεί PostgreSQL.';
-  $('#app').innerHTML = `<div class="panel narrow">
+  $('#app').innerHTML = `${appPanel()}<div class="panel narrow">
     <h3>Ροή παραγγελιών</h3>
     <label class="switch"><input type="checkbox" id="approval" ${s.requireApproval ? 'checked' : ''}>
       <span><b>Έγκριση από το προσωπικό πριν την κουζίνα</b><br><span class="muted small">Ο σερβιτόρος βλέπει την παραγγελία, την καταχωρεί στο ταμείο/POS και την εγκρίνει.</span></span></label>
@@ -1551,6 +2191,8 @@ function renderSettings() {
     } catch (err) { out.textContent = err.message; out.style.color = 'var(--red)'; }
   };
   if (vc.available) drawConnect(s, vc);
+  drawInstallCard();
+  drawPushCard();
   $('#copyMenu').onclick = async () => {
     try { await navigator.clipboard.writeText(s.menuUrl); toast('Ο σύνδεσμος αντιγράφηκε', 'ok'); } catch { $('#menuUrl').select(); }
   };

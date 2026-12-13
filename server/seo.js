@@ -255,6 +255,8 @@ ${urls.map((u) => `  <url><loc>${esc(u.loc)}</loc>${(u.alt || []).map(([l, h]) =
         '@context': 'https://schema.org', '@type': 'Restaurant', name: r.name, url, hasMenu: url, image,
         ...(r.address ? { address: r.address } : {}), ...(r.phone ? { telephone: r.phone } : {}),
         ...(pick(r.description) ? { description: pick(r.description) } : {}), currenciesAccepted: venue.currency,
+        // Search engines learn that the venue takes reservations, and where.
+        ...(venue.settings.reservations?.enabled ? { acceptsReservations: `${origin}/m/${venue.slug}/book` } : {}),
       };
       html = html.replace('<html lang="el">', `<html lang="${esc(lang)}">`).replace(/<title>[^<]*<\/title>/, `<title>${esc(title)}</title>`);
       res.type('html').send(inHead(html, [

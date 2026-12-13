@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { localDay, addDays } from './reservations.js';
 
 export const LANGS = ['el', 'en', 'de', 'fr', 'it', 'es', 'nl', 'pl'];
 
@@ -188,6 +189,8 @@ export async function seed(db, {
     pins: pins || randomPins(),
     secret: randomBytes(32).toString('hex'),
     publicBaseUrl: '',
+    // The public demo takes reservations, so visitors see the booking page and the staff's side of it.
+    ...(demoInfo ? { reservations: DEMO_RESERVATIONS[market === 'us' ? 'us' : 'gr'] } : {}),
   };
   for (const [k, v] of Object.entries(settings)) {
     await db.run('INSERT INTO settings (venue_id, key, value) VALUES (?, ?, ?)', [venueId, k, JSON.stringify(v)]);
@@ -217,10 +220,45 @@ export async function seed(db, {
     ...Array.from({ length: spots.room || 0 }, (_, i) => [rooms[i] || String(100 + i + 1), 'room']),
     ...Array.from({ length: spots.sunbed || 0 }, (_, i) => [String(i + 1), 'sunbed']),
   ];
+  const spotIds = {};
   for (const [label, kind] of list) {
-    await db.insert('INSERT INTO tables (venue_id, label, token, kind) VALUES (?, ?, ?, ?)', [venueId, label, newToken(), kind]);
+    const id = await db.insert('INSERT INTO tables (venue_id, label, token, kind) VALUES (?, ?, ?, ?)', [venueId, label, newToken(), kind]);
+    if (kind === 'table') spotIds[label] = id;
   }
+  if (demoInfo) await seedBookings(db, venueId, market === 'us' ? 'us' : 'gr', spotIds, m.timezone);
   return settings;
+}
+
+// Reservations of the public demo: the venue's booking rules and a few bookings today and tomorrow.
+const DEMO_RESERVATIONS = {
+  gr: { enabled: true, auto: false, hours: [{ days: [], from: '13:00', to: '16:00' }, { days: [], from: '19:00', to: '23:00' }], slot: 30, maxParty: 8,
+    capacity: 24, lead: 60, ahead: 30, closed: [], note: 'Κρατάμε το τραπέζι για 15 λεπτά. Για παρέες άνω των 8 ατόμων καλέστε μας.' },
+  us: { enabled: true, auto: false, hours: [{ days: [], from: '12:00', to: '15:00' }, { days: [], from: '17:30', to: '22:00' }], slot: 30, maxParty: 8,
+    capacity: 24, lead: 60, ahead: 30, closed: [], note: 'We hold your table for 15 minutes. For parties larger than 8, please call us.' },
+};
+// [days from today, time, party, name, phone, note, status, table, source]
+const DEMO_BOOKINGS = {
+  gr: [[0, '13:30', 4, 'Γιάννης Παπαδόπουλος', '6900000101', '', 'confirmed', '4', 'staff'],
+    [0, '20:00', 2, 'Άννα Κωνσταντίνου', '6900000102', 'Τραπέζι δίπλα στη θάλασσα αν γίνεται', 'confirmed', '7', 'guest'],
+    [0, '20:30', 6, 'Μαρία Ιωάννου', '6900000103', 'Γενέθλια, θα φέρουμε τούρτα', 'pending', '', 'guest'],
+    [0, '21:30', 3, 'Νίκος Αλεξίου', '6900000104', '', 'confirmed', '', 'guest'],
+    [1, '14:00', 2, 'Ελένη Δημητρίου', '6900000105', '', 'pending', '', 'guest'],
+    [1, '21:00', 5, 'Κώστας Μαυρίδης', '6900000106', 'Ένα παιδικό καρεκλάκι', 'confirmed', '', 'guest']],
+  us: [[0, '12:30', 4, 'Michael Brooks', '(212) 555-0101', '', 'confirmed', '4', 'staff'],
+    [0, '19:00', 2, 'Emily Carter', '(212) 555-0102', 'Window table if possible', 'confirmed', '7', 'guest'],
+    [0, '19:30', 6, 'Sarah Kim', '(212) 555-0103', 'Birthday dinner, we will bring a cake', 'pending', '', 'guest'],
+    [0, '20:30', 3, 'David Lee', '(212) 555-0104', '', 'confirmed', '', 'guest'],
+    [1, '13:00', 2, 'Olivia Martinez', '(212) 555-0105', '', 'pending', '', 'guest'],
+    [1, '20:00', 5, 'James Wilson', '(212) 555-0106', 'One high chair, please', 'confirmed', '', 'guest']],
+};
+async function seedBookings(db, venueId, market, spotIds, tz) {
+  const today = localDay(tz);
+  const at = new Date().toISOString();
+  for (const [offset, time, party, name, phone, note, status, table, source] of DEMO_BOOKINGS[market]) {
+    await db.insert(`INSERT INTO reservations (venue_id, code, day, time, party, name, phone, email, note, lang, status, source, table_id, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?)`, [venueId, randomBytes(12).toString('base64url'), addDays(today, offset), time, party, name, phone,
+      note, market === 'us' ? 'en' : 'el', status, source, spotIds[table] || null, at, at]);
+  }
 }
 
 // Six-digit PINs, different for each role.

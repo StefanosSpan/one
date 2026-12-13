@@ -16,6 +16,7 @@ const FAQ_GR = [
     ['Σε ποιες γλώσσες είναι το μενού;', 'Ελληνικά, αγγλικά, γερμανικά, γαλλικά, ιταλικά, ισπανικά, ολλανδικά και πολωνικά. Ανοίγει στη γλώσσα του κινητού του πελάτη και κρύβετε όσες δεν χρειάζεστε.'],
     ['Ποιος γράφει τις μεταφράσεις;', 'Εσείς, στη φόρμα κάθε πιάτου, ή εμείς με το στήσιμο. Ξεκινάτε με έτοιμο δείγμα μενού όπου τα κλασικά πιάτα είναι ήδη μεταφρασμένα. Αν λείπει μια μετάφραση, το πιάτο εμφανίζεται στα αγγλικά.'],
     ['Πώς πληρώνει ο πελάτης από το κινητό;', 'Μέσω του δικού σας λογαριασμού Viva Wallet, με κάρτα, Apple Pay ή Google Pay. Τα χρήματα πάνε κατευθείαν σε εσάς και το Kalimenu δεν κρατά προμήθεια. Αν δεν θέλετε πληρωμές από το κινητό, ο λογαριασμός κλείνει στο ταμείο όπως σήμερα.'],
+    ['Μπορούν οι πελάτες να κλείνουν τραπέζι;', 'Ναι. Ανοίγετε τις κρατήσεις από τη Διαχείριση, ορίζετε ώρες άφιξης και πόσα άτομα χωράτε. Ο πελάτης κλείνει τραπέζι από την αρχική οθόνη του μενού ή από τον σύνδεσμο κρατήσεων στο Instagram και στο Google, και παίρνει επιβεβαίωση μόλις την εγκρίνετε.'],
     ['Τι γίνεται με το myDATA και τις αποδείξεις;', 'Ο σερβιτόρος καταχωρεί την παραγγελία στην ταμειακή σας όπως κάνει σήμερα και η νόμιμη απόδειξη εκδίδεται από εκεί. Η απόδειξη λογαριασμού του Kalimenu δεν αντικαθιστά τη νόμιμη, αλλά μπορείτε να σημειώνετε πάνω της τον αριθμό ή το ΜΑΡΚ της.'],
   ]],
   ['Συνδρομή', [
@@ -37,6 +38,7 @@ const FAQ_US = [
   ['Menu and guests', [
     ['Which languages does the menu speak?', 'English, Spanish, French, Italian, German, Greek, Dutch and Polish. It opens in the language of the guest\'s phone, and you can hide the languages you don\'t need.'],
     ['Can guests pay from their phone?', 'Not yet in the United States; it is coming soon. Today guests order and ask for the check from the phone, and you close the check on your POS as you do now.'],
+    ['Can guests book a table?', 'Yes. Switch reservations on in the admin, set your arrival times and how many guests you can seat. Guests book from the menu\'s welcome screen or from your booking link on Instagram and Google, and get a confirmation as soon as you approve it.'],
     ['Does it replace my POS?', 'No, it works next to it. Orders go through the server, who rings them up on your POS as today.'],
   ]],
   ['Subscription', [
@@ -77,7 +79,7 @@ export const CONTENT = {
         ['pay', 'Πληρώνει', 'Ζητά τον λογαριασμό ή πληρώνει από το κινητό με κάρτα, Apple Pay ή Google Pay, μέσω του δικού σας Viva Wallet.', 'Πληρωμή του λογαριασμού από το κινητό'],
       ] },
       card: { title: 'Όλα περιλαμβάνονται', heading: 'Μενού', value: 'περιλαμβάνεται', total: 'Σύνολο', note: 'Χωρίς προμήθεια και χωρίς συμβόλαιο. Οι τιμές δεν περιλαμβάνουν ΦΠΑ.', groups: [
-        ['Για τον πελάτη', ['Μενού σε 8 γλώσσες', 'Φωτογραφίες και αλλεργιογόνα', 'Παραγγελία από το τραπέζι', 'Κλήση σερβιτόρου και λογαριασμός', 'Πληρωμή από το κινητό']],
+        ['Για τον πελάτη', ['Μενού σε 8 γλώσσες', 'Φωτογραφίες και αλλεργιογόνα', 'Παραγγελία από το τραπέζι', 'Κλήση σερβιτόρου και λογαριασμός', 'Πληρωμή από το κινητό', 'Κράτηση τραπεζιού online']],
         ['Για το προσωπικό', ['Οθόνη σερβιτόρου με ειδοποιήσεις', 'Κουζίνα και μπαρ σε χωριστές οθόνες', 'Εκτύπωση δελτίων']],
         ['Για εσάς', ['Λογότυπο, χρώματα και θέματα', 'Ωράρια, happy hour και πιάτο ημέρας', 'Στατιστικά και εξαγωγή σε Excel', 'Πάγωμα της συνδρομής εκτός σεζόν']],
       ] },
@@ -116,6 +118,7 @@ export const CONTENT = {
           ['Κλήση σερβιτόρου και λογαριασμός', 'Με ένα πάτημα, μαζί με τον τρόπο πληρωμής: μετρητά ή κάρτα.'],
           ['Πληρωμή από το κινητό', 'Με κάρτα, Apple Pay ή Google Pay μέσω του Viva Wallet σας, με διαχωρισμό λογαριασμού και φιλοδώρημα.'],
           ['Αρχική οθόνη μετά το QR', 'Επιλογή γλώσσας, Wi-Fi, κριτική, παραγγελία για παραλαβή, κράτηση και τα social σας.'],
+          ['Κράτηση τραπεζιού', 'Από το μενού ή από τον δικό σας σύνδεσμο: ο πελάτης διαλέγει μέρα, ώρα και άτομα και βλέπει πότε επιβεβαιώθηκε η κράτηση.'],
         ] },
         { title: 'Για τον σερβιτόρο', shot: ['waiter', 'Οθόνη σερβιτόρου με κλήσεις και παραγγελίες'], items: [
           ['Όλα τα τραπέζια στο κινητό', 'Κλήσεις, παραγγελίες προς έγκριση, έτοιμα πιάτα και λογαριασμοί, ανά τραπέζι.'],
@@ -123,6 +126,7 @@ export const CONTENT = {
           ['Ζώνες και προσωπικό PIN', 'Κάθε σερβιτόρος βλέπει πρώτα τα τραπέζια της ζώνης του.'],
           ['Παραγγελία από τον σερβιτόρο', 'Για όσους δεν θέλουν QR, ο σερβιτόρος περνά την παραγγελία από το κινητό του.'],
           ['Διορθώσεις και αλλαγή τραπεζιού', 'Αφαιρεί ένα πιάτο που δεν σερβιρίστηκε ή μεταφέρει την παρέα σε άλλο τραπέζι με τον λογαριασμό της.'],
+          ['Οι κρατήσεις της ημέρας', 'Αιτήματα για επιβεβαίωση, ποιοι έρχονται και πότε, σε ποιο τραπέζι κάθονται και ποιοι δεν ήρθαν.'],
         ] },
         { title: 'Για την κουζίνα και το μπαρ', shot: ['kitchen', 'Οθόνη κουζίνας σε tablet'], wide: true, items: [
           ['Κάθε πόστο τα δικά του', 'Τα ποτά στο μπαρ, τα φαγητά στην κουζίνα, σε ξεχωριστές οθόνες.'],
@@ -131,6 +135,7 @@ export const CONTENT = {
         ] },
         { title: 'Για τον ιδιοκτήτη', shot: ['menu-cream', 'Μενού με το θέμα Κρεμ ταβέρνα'], items: [
           ['Διαχείριση από το κινητό', 'Πιάτα, τιμές, διαθεσιμότητα και μερίδες, όποτε θέλετε.'],
+          ['Εφαρμογή με ειδοποιήσεις', 'Βάλτε τη Διαχείριση στην αρχική οθόνη του κινητού: μένετε συνδεδεμένοι και σας ειδοποιεί για κρατήσεις, παραγγελίες και κριτικές.'],
           ['Εμφάνιση', 'Λογότυπο, εξώφυλλο, χρώματα, πέντε γραμματοσειρές και έτοιμα θέματα, με ζωντανή προεπισκόπηση.'],
           ['Ωράρια, happy hour και πιάτο ημέρας', 'Κατηγορίες που εμφανίζονται μόνες τους την ώρα τους και ανακοίνωση στην κορυφή του μενού.'],
           ['Προτάσεις στο καλάθι', '«Θα σας άρεσε και…»: ποτά και γλυκά με ένα πάτημα.'],
@@ -145,7 +150,7 @@ export const CONTENT = {
       lead: 'Ανά κατάστημα, με όλες τις λειτουργίες. Χωρίς προμήθεια στις παραγγελίες και χωρίς συμβόλαιο.',
       month: 'Μηνιαία', year: 'Ετήσια (2 μήνες δώρο)', perMonth: '/μήνα', perYear: 'τον χρόνο', noContract: 'Χωρίς συμβόλαιο', cta: '14 ημέρες δωρεάν',
       plans: {
-        pro: { for: 'Έως 50 θέσεις: τραπέζια, δωμάτια, ξαπλώστρες', items: ['Όλες οι λειτουργίες', 'Παραγγελία και πληρωμή από το κινητό', 'Κουζίνα και μπαρ σε ξεχωριστές οθόνες', 'Ειδοποιήσεις στα κινητά των σερβιτόρων', 'Έως 50 θέσεις με QR'] },
+        pro: { for: 'Έως 50 θέσεις: τραπέζια, δωμάτια, ξαπλώστρες', items: ['Όλες οι λειτουργίες', 'Παραγγελία και πληρωμή από το κινητό', 'Κρατήσεις τραπεζιών online', 'Κουζίνα και μπαρ σε ξεχωριστές οθόνες', 'Ειδοποιήσεις στα κινητά των σερβιτόρων', 'Έως 50 θέσεις με QR'] },
         plus: { for: 'Για μεγαλύτερα καταστήματα και ξενοδοχεία', items: ['Όλα του Kalimenu', 'Χωρίς όριο στις θέσεις με QR', 'Room service και χρέωση στο δωμάτιο', 'Προτεραιότητα στην υποστήριξη'] },
       },
       extrasTitle: 'Επίσης',
@@ -220,7 +225,7 @@ export const CONTENT = {
         ['menu-mains', 'Ask for the check', 'One tap calls a server or asks for the check, cash or card. You close it on your POS, as you do today.', 'The menu with the server and check buttons'],
       ] },
       card: { title: 'Everything is included', heading: 'Menu', value: 'included', total: 'Total', note: 'No commission and no contract. Prices exclude sales tax.', groups: [
-        ['For your guests', ['A menu in 8 languages', 'Photos and allergens', 'Ordering from the table', 'Server calls and checks', 'A welcome screen with Wi-Fi and reviews']],
+        ['For your guests', ['A menu in 8 languages', 'Photos and allergens', 'Ordering from the table', 'Server calls and checks', 'Online table reservations', 'A welcome screen with Wi-Fi and reviews']],
         ['For your team', ['Server screen with notifications', 'Kitchen and bar on their own screens', 'Ticket printing']],
         ['For you', ['Logo, colors and themes', 'Schedules, happy hour and specials', 'Reports and Excel export', 'Pause your plan off-season']],
       ] },
@@ -258,6 +263,7 @@ export const CONTENT = {
           ['Ordering with choices', 'Choices like cooking temperature or add-ons with a price, and a note on every dish.'],
           ['Server calls and checks', 'One tap to call a server or ask for the check.'],
           ['A welcome screen', 'Language choice, Wi-Fi, reviews, pick-up orders, reservations and your socials.'],
+          ['Table reservations', 'From the menu or your own booking link: guests pick a day, a time and a party size, and see when the booking is confirmed.'],
         ] },
         { title: 'For your servers', shot: ['waiter', 'The server screen with calls and orders'], items: [
           ['Every table on their phone', 'Calls, orders to approve, dishes ready to serve and checks, per table.'],
@@ -265,6 +271,7 @@ export const CONTENT = {
           ['Sections and personal PINs', 'Each server sees the tables of their section first.'],
           ['Orders taken by servers', 'For guests who would rather not scan, servers enter the order on their phone.'],
           ['Fixes and table moves', 'Remove a dish that was not served or move a party to another table with its check.'],
+          ['Today\'s reservations', 'Requests to confirm, who is coming and when, where they sit and who did not show.'],
         ] },
         { title: 'For the kitchen and the bar', shot: ['kitchen', 'The kitchen display on a tablet'], wide: true, items: [
           ['Each station its own', 'Drinks to the bar, food to the kitchen, on separate screens.'],
@@ -273,6 +280,7 @@ export const CONTENT = {
         ] },
         { title: 'For you', shot: ['menu-cream', 'A menu in the Cream theme'], items: [
           ['Manage from your phone', 'Dishes, prices, availability and portions, whenever you like.'],
+          ['An app with notifications', 'Add the admin to your home screen: you stay signed in and get notified about reservations, orders and reviews.'],
           ['Your look', 'Logo, cover photo, colors, five typefaces and ready-made themes, with a live preview.'],
           ['Schedules, happy hour and specials', 'Categories that appear on their own at the right time and a banner at the top of the menu.'],
           ['Suggestions in the cart', '"You might also like…": drinks and desserts with one tap.'],
@@ -287,7 +295,7 @@ export const CONTENT = {
       lead: 'Per location, with every feature. No commission on orders and no contract.',
       month: 'Monthly', year: 'Yearly (2 months free)', perMonth: '/month', perYear: 'billed yearly', noContract: 'No contract', cta: 'Try 14 days free',
       plans: {
-        pro: { for: 'Up to 50 tables, rooms or lounge chairs', items: ['Every feature', 'Ordering from the table', 'Kitchen and bar on separate screens', 'Notifications on servers\' phones', 'Up to 50 QR codes'] },
+        pro: { for: 'Up to 50 tables, rooms or lounge chairs', items: ['Every feature', 'Ordering from the table', 'Online table reservations', 'Kitchen and bar on separate screens', 'Notifications on servers\' phones', 'Up to 50 QR codes'] },
         plus: { for: 'For larger restaurants and hotels', items: ['Everything in Kalimenu', 'No limit on QR codes', 'Room service and room charge', 'Priority support'] },
       },
       extrasTitle: 'Also',

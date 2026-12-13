@@ -44,7 +44,7 @@ export function topBar(me, current, title) {
   document.addEventListener('pointerdown', () => { if (!soundOn) setSound(true); }, { once: true });
   bar.querySelector('#logout').onclick = async () => {
     // This phone stops getting the notifications of the person signing out.
-    if (current === 'waiter') await import('./push.js').then((m) => m.disablePush()).catch(() => {});
+    if (current === 'waiter' || current === 'admin') await import('./push.js').then((m) => m.disablePush()).catch(() => {});
     await api('/api/staff/logout', { method: 'POST' });
     location.href = me.owner ? '/login' : `/staff?v=${encodeURIComponent(me.venue?.slug || '')}`;
   };
@@ -54,7 +54,8 @@ export function topBar(me, current, title) {
 export function liveStaff(onChange) {
   let timer;
   const trigger = (evt) => (data) => { clearTimeout(timer); timer = setTimeout(() => onChange(evt, data), 120); };
-  const events = ['order:new', 'order:update', 'call:new', 'call:update', 'call:done', 'table:paid', 'table:closed', 'menu:update'];
+  const events = ['order:new', 'order:update', 'call:new', 'call:update', 'call:done', 'table:paid', 'table:closed', 'menu:update',
+    'reservation:new', 'reservation:update'];
   return stream('/api/staff/stream', Object.fromEntries(events.map((e) => [e, trigger(e)])), (ok) => {
     document.getElementById('conn')?.classList.toggle('off', !ok);
     if (ok) onChange('reconnect', {});

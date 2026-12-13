@@ -479,3 +479,311 @@ html:not([data-market="us"]) [data-us-only] { display: none !important; }
 .rq-msg { margin: .4rem 0 0; white-space: pre-wrap; }
 .rq-reply { margin-top: .6rem; padding: .6rem .8rem; border-radius: 12px; background: color-mix(in srgb, var(--brand) 8%, #fff); border: 1px solid color-mix(in srgb, var(--brand) 20%, #fff); }
 .rq-reply p { margin: .2rem 0 0; white-space: pre-wrap; }
+
+/* ==========================================================================
+   Reservations (Admin → Κρατήσεις): the tab's counter, the toolbar, the bookings of each day, the booking sheet
+   and the booking rules.
+   ========================================================================== */
+.tabsbar .tab-n, .seg .seg-n { display: inline-grid; place-items: center; min-width: 1.2rem; height: 1.2rem; padding: 0 .32rem; margin-left: .38rem;
+  border-radius: 999px; background: var(--red); color: #fff; font-size: .7rem; font-weight: 800; line-height: 1; vertical-align: 1px; font-variant-numeric: tabular-nums; }
+.tabsbar button.active .tab-n { background: #fff; color: var(--red); }
+.tabsbar .tab-n[hidden], .seg .seg-n[hidden] { display: none; }
+.ar-wrap { max-width: 980px; }
+.ar-sr { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.ar-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; margin-bottom: 1rem; }
+.ar-bar .seg { margin: 0; }
+.ar-daynav { display: flex; align-items: center; gap: .3rem; }
+.ar-daynav .input { width: auto; height: 38px; padding: .35rem .6rem; font-size: .9rem; }
+.ar-daynav .mini { width: 34px; height: 38px; border-radius: 10px; }
+.ar-bar .ar-new { margin-left: auto; }
+@media (max-width: 640px) {
+  .ar-bar .seg { display: flex; width: 100%; }
+  .ar-bar .seg button { flex: 1; padding: .5rem .25rem; white-space: nowrap; }
+  /* The day picker keeps room for the whole date; a longer button label (English) moves to its own full row. */
+  .ar-daynav { flex: 1 1 196px; min-width: 0; }
+  .ar-daynav .input { flex: 1; min-width: 118px; }
+  .ar-bar .ar-new { flex: 1 0 auto; justify-content: center; padding-inline: .9rem; }
+}
+.ar-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.ar-stats .stat { padding: .8rem 1rem; }
+.ar-stats .stat .v { font-size: 1.5rem; }
+.ar-stats .stat.warn::before { background: #e0a100; }
+@media (max-width: 640px) { .ar-stats { gap: .5rem; } .ar-stats .stat { padding: .7rem .8rem; } .ar-stats .stat .v { font-size: 1.3rem; }
+  .ar-stats .stat .l { font-size: .68rem; letter-spacing: .04em; } }
+
+/* The bookings of a day: one white list, a coloured edge for the status, the time first. */
+.ar-day { margin-bottom: 1.3rem; }
+.ar-day-h { display: flex; align-items: baseline; flex-wrap: wrap; gap: .15rem .55rem; margin: 0 0 .55rem; font-size: 1.05rem; }
+.ar-day-h .rel { color: var(--brand); }
+.ar-day-h .dn::first-letter { text-transform: uppercase; }
+.ar-day-h small { font-size: .84rem; font-weight: 600; color: var(--muted); letter-spacing: 0; }
+.ar-day-h .badge { align-self: center; }
+.ar-list { background: #fff; border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--shadow-sm); overflow: hidden; }
+.ar-row { position: relative; display: grid; grid-template-columns: 82px minmax(0, 1fr) auto; gap: .4rem 1rem; align-items: center;
+  padding: .95rem 1rem .95rem 1.2rem; border-top: 1px solid var(--line); }
+.ar-row:first-child { border-top: 0; }
+.ar-row::before { content: ''; position: absolute; left: 0; top: .75rem; bottom: .75rem; width: 4px; border-radius: 0 4px 4px 0; background: var(--line); }
+.ar-row.s-pending { background: linear-gradient(90deg, #fffaf0, #fff 55%); }
+.ar-row.s-pending::before { background: #e0a100; }
+.ar-row.s-confirmed::before { background: var(--green); }
+.ar-row.s-arrived::before { background: #3a73b8; }
+.ar-row.s-no_show::before { background: var(--red); }
+.ar-row.off { background: #fafbfc; }
+.ar-row.off .ar-when, .ar-row.off .ar-who { opacity: .55; }
+.ar-row.off .ar-time { text-decoration: line-through; text-decoration-thickness: 2px; text-decoration-color: color-mix(in srgb, var(--text) 35%, transparent); }
+.ar-when { display: flex; flex-direction: column; align-items: flex-start; gap: .25rem; }
+.ar-time { font-size: 1.4rem; font-weight: 800; letter-spacing: -.02em; line-height: 1.05; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ar-time small { font-size: .68rem; font-weight: 800; margin-left: .2rem; color: var(--muted); letter-spacing: .02em; }
+.ar-party { display: inline-flex; align-items: center; gap: .3rem; padding: .1rem .5rem .1rem .4rem; border-radius: 999px; background: var(--fill);
+  color: var(--text); font-weight: 700; font-size: .84rem; font-variant-numeric: tabular-nums; }
+.ar-party .ic { color: var(--muted); }
+.ar-who { min-width: 0; }
+.ar-name { display: flex; align-items: center; flex-wrap: wrap; gap: .3rem .5rem; }
+.ar-name b { font-size: 1.02rem; font-weight: 700; overflow-wrap: anywhere; }
+.ar-name .badge .ic { vertical-align: -2px; }
+.ar-meta { display: flex; flex-wrap: wrap; gap: .25rem 1rem; margin-top: .3rem; font-size: .87rem; color: var(--muted); }
+.ar-meta a, .ar-meta span { display: inline-flex; align-items: center; gap: .3rem; min-width: 0; }
+.ar-meta a { color: var(--text); font-weight: 600; text-decoration: none; overflow-wrap: anywhere; }
+.ar-meta a:hover { color: var(--brand); text-decoration: underline; }
+.ar-meta .ic { color: var(--faint); }
+.ar-note { margin: .45rem 0 0; padding-left: .6rem; border-left: 2px solid var(--line); font-style: italic; font-size: .9rem; color: #3b434d; white-space: pre-wrap; }
+.ar-reply { margin: .45rem 0 0; padding: .45rem .65rem; border-radius: 10px; background: color-mix(in srgb, var(--brand) 7%, #fff); font-size: .87rem; white-space: pre-wrap; }
+.ar-reply span { display: block; font-size: .68rem; font-weight: 800; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
+.ar-acts { display: flex; align-items: center; justify-content: flex-end; gap: .4rem; flex-wrap: wrap; }
+.ar-acts .btn.sm { min-height: 36px; }
+.ar-acts .btn.ghost { color: var(--text); }
+.ar-acts .btn.ghost:hover { background: var(--fill); }
+.ar-acts .mini { width: 36px; height: 36px; }
+@media (max-width: 720px) {
+  .ar-row { grid-template-columns: 66px minmax(0, 1fr); padding: .9rem .85rem .85rem 1.05rem; align-items: start; }
+  .ar-time { font-size: 1.2rem; }
+  .ar-acts { grid-column: 1 / -1; margin-top: .35rem; flex-wrap: nowrap; }
+  .ar-acts .btn { flex: 1 1 auto; white-space: nowrap; padding-inline: .6rem; }
+  .ar-acts .btn.ghost { flex: 0 0 auto; }
+  /* Cancelled and declined bookings keep only their edit button, at the side. */
+  .ar-row.edit-only { grid-template-columns: 66px minmax(0, 1fr) auto; }
+  .ar-row.edit-only .ar-acts { grid-column: auto; margin-top: 0; }
+}
+.ar-empty { display: grid; justify-items: center; gap: .3rem; text-align: center; padding: 2rem 1.2rem; background: #fff; border: 1px dashed var(--border);
+  border-radius: 16px; color: var(--muted); }
+.ar-empty b { color: var(--text); font-size: 1.02rem; }
+.ar-empty p { margin: 0 0 .4rem; max-width: 440px; font-size: .9rem; }
+.ar-empty-ic { width: 50px; height: 50px; border-radius: 16px; display: grid; place-items: center; margin-bottom: .35rem;
+  background: color-mix(in srgb, var(--brand) 9%, #fff); color: var(--brand); }
+
+/* New booking and changes to one */
+.ar-sheet-sub { margin: -.3rem 0 1rem; color: var(--muted); font-size: .9rem; }
+.ar-sheet-sub .badge { margin-right: .3rem; }
+.ar-sheet .two { row-gap: 0; }
+.ar-pair { display: grid; grid-template-columns: 1fr 1fr; gap: .7rem; }
+.ar-pair .input[type=date], .ar-pair .input[type=time] { min-height: 46px; }
+.ar-tchips { position: relative; display: flex; gap: .35rem; overflow-x: auto; margin: -.35rem 0 .85rem; padding: .1rem 0 .35rem; scrollbar-width: thin; }
+.ar-tchips:empty { display: none; }
+.ar-tchips .chip { flex: none; padding: .32rem .75rem; font-variant-numeric: tabular-nums; }
+.ar-tchips .chip.full:not(.active) { border-style: dashed; color: var(--faint); }
+.ar-step { display: flex; gap: .35rem; }
+.ar-step .input { text-align: center; font-weight: 700; min-width: 0; -moz-appearance: textfield; }
+.ar-step .input::-webkit-inner-spin-button, .ar-step .input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+.ar-step .icon-btn { height: auto; min-width: 46px; flex: none; }
+.ar-hint { display: block; margin-top: .3rem; color: var(--muted); font-size: .8rem; line-height: 1.4; }
+
+/* Before reservations are on */
+.ar-intro { display: flex; gap: 1.2rem; align-items: flex-start; padding: 1.4rem 1.4rem 1.3rem; margin-bottom: .9rem; border-radius: 18px; border: 1px solid var(--line);
+  background: radial-gradient(520px 220px at 100% 0%, color-mix(in srgb, var(--brand) 10%, transparent), transparent 70%), #fff; box-shadow: var(--shadow-sm); }
+.ar-intro-ic { flex: none; width: 58px; height: 58px; border-radius: 18px; display: grid; place-items: center; color: #fff;
+  background: linear-gradient(135deg, var(--brand), color-mix(in srgb, var(--brand) 70%, #4f8fd6)); box-shadow: 0 8px 20px color-mix(in srgb, var(--brand) 30%, transparent); }
+.ar-intro h2 { margin: .1rem 0 .35rem; font-size: 1.35rem; line-height: 1.2; }
+.ar-intro .lead { margin: 0 0 .9rem; color: var(--muted); max-width: 620px; }
+.ar-intro ul { list-style: none; margin: 0 0 1.1rem; padding: 0; display: grid; gap: .55rem; }
+.ar-intro li { display: flex; gap: .65rem; align-items: flex-start; font-size: .93rem; }
+.ar-intro li .ic { margin-top: .15rem; color: var(--brand); }
+.ar-intro-go { display: flex; align-items: center; gap: .5rem 1rem; flex-wrap: wrap; }
+@media (max-width: 560px) {
+  .ar-intro { flex-direction: column; gap: .8rem; padding: 1.15rem 1rem; }
+  .ar-intro-ic { width: 50px; height: 50px; border-radius: 15px; }
+  .ar-intro-go .btn { width: 100%; }
+}
+
+/* The booking rules: folded away once reservations are on */
+.ar-set { padding: 0; margin-top: .4rem; }
+.ar-set > summary { list-style: none; display: flex; align-items: center; gap: .8rem; padding: .95rem 1.1rem; cursor: pointer; border-radius: 14px; }
+.ar-set > summary::-webkit-details-marker { display: none; }
+.ar-set > summary:hover { background: #fafbfc; }
+.ar-set > summary .grow { flex: 1; min-width: 0; display: grid; gap: .05rem; }
+.ar-set > summary .grow b { font-size: 1.02rem; }
+.ar-set > summary .muted { line-height: 1.4; }
+.ar-set-ic { flex: none; width: 36px; height: 36px; border-radius: 11px; display: grid; place-items: center; background: var(--fill); color: var(--text); }
+.ar-chev { color: var(--faint); transition: transform .2s; }
+.ar-set[open] > summary .ar-chev { transform: rotate(90deg); }
+.ar-set[open] > summary { border-bottom: 1px solid var(--line); border-radius: 14px 14px 0 0; }
+.ar-set-body { padding: 1rem 1.1rem 1.15rem; }
+.ar-h { margin: 1.4rem 0 .35rem; font-size: .76rem; font-weight: 800; text-transform: uppercase; letter-spacing: .07em; color: var(--muted); }
+.ar-p { margin: 0 0 .6rem; }
+.ar-win { position: relative; border: 1px solid var(--line); border-radius: 12px; padding: .7rem .75rem; margin-bottom: .5rem; background: #fafbfc; }
+.ar-win [data-rmw] { position: absolute; right: .6rem; bottom: .6rem; }
+@media (max-width: 640px) {
+  .ar-win { padding: .6rem; }
+  .ar-win .win .days span { min-width: 35px; }
+  .ar-set .copy-row { flex-wrap: wrap; }
+  .ar-set .copy-row .input { flex: 1 1 100%; }
+  .ar-set .copy-row .btn { flex: 1; }
+}
+.ar-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: .2rem .9rem; }
+.ar-closed-add { display: flex; gap: .5rem; max-width: 380px; }
+.ar-closed-add .input { flex: 1; min-width: 0; height: 40px; padding: .4rem .6rem; }
+.ar-closed { display: flex; flex-wrap: wrap; gap: .35rem; margin-top: .6rem; }
+.ar-closed .chip { display: inline-flex; align-items: center; gap: .3rem; padding: .3rem .35rem .3rem .75rem; }
+.ar-closed .chip button { border: 0; background: var(--fill); color: var(--muted); width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; }
+.ar-closed .chip button:hover { background: var(--red-bg); color: var(--red); }
+.ar-save { margin-top: 1.3rem; padding-top: 1rem; border-top: 1px solid var(--line); }
+
+/* ==========================================================================
+   Admin app: installing it on the phone and its notifications (Settings), and the hint on the dashboard.
+   ========================================================================== */
+.pwa-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: .8rem; margin-top: .4rem; }
+.pwa-card { border: 1px solid var(--line); border-radius: 14px; padding: .95rem 1rem 1rem; background: #fafbfc; min-width: 0; }
+.pwa-card > p { margin: .1rem 0 .8rem; font-size: .89rem; color: var(--muted); line-height: 1.45; }
+.pwa-head { display: flex; align-items: center; gap: .7rem; margin-bottom: .6rem; }
+.pwa-head b { display: block; line-height: 1.25; }
+.pwa-head .badge { margin-top: .2rem; }
+.pwa-ic { flex: none; width: 38px; height: 38px; border-radius: 11px; display: grid; place-items: center; background: var(--brand); color: #fff;
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--brand) 25%, transparent); }
+.pwa-steps { list-style: none; margin: .2rem 0 0; padding: 0; display: grid; gap: .65rem; font-size: .9rem; line-height: 1.55; }
+.pwa-steps li { display: flex; gap: .6rem; align-items: flex-start; }
+.pwa-n { flex: none; width: 22px; height: 22px; margin-top: .1rem; border-radius: 50%; display: grid; place-items: center; background: var(--text); color: #fff;
+  font-size: .74rem; font-weight: 800; }
+.pwa-key { display: inline-grid; place-items: center; width: 26px; height: 26px; margin: 0 .1rem; vertical-align: -8px; border-radius: 8px;
+  background: #fff; border: 1px solid var(--border); color: #0a7aff; box-shadow: var(--shadow-sm); }
+.pwa-topics { display: grid; gap: .35rem; margin: 0 0 .85rem; }
+.pwa-topics label { display: flex; gap: .65rem; align-items: center; padding: .55rem .7rem; border: 1px solid var(--line); border-radius: 11px; background: #fff;
+  cursor: pointer; transition: border-color .15s; }
+.pwa-topics label:hover { border-color: var(--border); }
+.pwa-topics label:has(input:checked) { border-color: color-mix(in srgb, var(--brand) 40%, var(--line)); }
+.pwa-topics input { width: 18px; height: 18px; flex: none; accent-color: var(--brand); }
+.pwa-topics b { display: block; font-size: .9rem; font-weight: 700; line-height: 1.3; }
+.pwa-topics small { display: block; color: var(--muted); font-size: .8rem; }
+.pwa-card .linklike { color: var(--muted); }
+.pwa-stay { display: flex; gap: .5rem; align-items: flex-start; margin: .9rem 0 0; font-size: .85rem; color: var(--muted); }
+.pwa-stay .ic { margin-top: .15rem; }
+.pwa-tip { display: flex; align-items: center; gap: .85rem; position: relative; margin-bottom: .9rem; padding: .85rem 3rem .85rem 1rem; border-radius: 14px;
+  background: color-mix(in srgb, var(--brand) 7%, #fff); border: 1px solid color-mix(in srgb, var(--brand) 20%, #fff); }
+.pwa-tip-text { flex: 1; min-width: 0; }
+.pwa-tip-text b { display: block; font-size: .95rem; }
+.pwa-tip-text p { margin: .1rem 0 0; color: var(--muted); font-size: .87rem; line-height: 1.4; }
+.pwa-tip .btn { flex: none; }
+.pwa-tip #hideAppTip { position: absolute; top: .5rem; right: .5rem; width: 32px; height: 32px; min-width: 0; padding: 0; border-color: transparent;
+  background: transparent; box-shadow: none; color: var(--muted); }
+.pwa-tip #hideAppTip:hover { background: color-mix(in srgb, var(--brand) 10%, #fff); }
+@media (max-width: 560px) {
+  .pwa-tip { flex-wrap: wrap; align-items: flex-start; }
+  .pwa-tip-text { flex: 1 1 calc(100% - 60px); }
+  .pwa-tip .btn { width: 100%; }
+}
+
+/* ==========================================================================
+   Reservations: waiter. The requests waiting for an answer (amber cards, like orders waiting for approval), today's
+   bookings in order of arrival with a countdown, the ones that arrived folded at the end, the tag on a booked spot's
+   tile, and the booking at the top of a spot's sheet. (Sheets reuse .ar-pair, .ar-step, .ar-tchips from the admin.)
+   ========================================================================== */
+.wr-sub { display: flex; align-items: center; gap: .4rem; margin: 0 0 .5rem; font-size: .8rem; font-weight: 700; color: var(--amber); }
+.wr-sub b { display: inline-grid; place-items: center; min-width: 1.25rem; height: 1.25rem; padding: 0 .35rem; border-radius: 999px;
+  background: var(--amber-bg); font-size: .72rem; font-variant-numeric: tabular-nums; }
+.wr-req .tbl { display: inline-flex; align-items: center; gap: .5rem; font-variant-numeric: tabular-nums; }
+.wr-clock { white-space: nowrap; }
+.wr-clock small { margin-left: .2rem; font-size: .62em; font-weight: 800; color: var(--muted); letter-spacing: .02em; }
+.wr-day { display: inline-flex; align-items: center; padding: .1rem .5rem; border-radius: 999px; background: var(--fill); color: var(--text);
+  font-size: .74rem; font-weight: 800; letter-spacing: 0; }
+.wr-day.today { background: color-mix(in srgb, var(--brand) 10%, #fff); color: var(--brand); }
+.wr-ago { display: inline-flex; align-items: center; gap: .25rem; white-space: nowrap; }
+.wr-ago .ic { color: var(--faint); }
+.wr-who b { font-size: 1rem; font-weight: 700; overflow-wrap: anywhere; }
+.wr-facts { display: flex; flex-wrap: wrap; gap: .2rem .9rem; margin-top: .25rem; font-size: .86rem; color: var(--muted); }
+.wr-facts > * { display: inline-flex; align-items: center; gap: .3rem; min-width: 0; }
+.wr-facts .ic { color: var(--faint); flex: none; }
+.wr-facts a { color: var(--text); font-weight: 600; text-decoration: none; font-variant-numeric: tabular-nums; }
+.wr-facts a:hover { color: var(--brand); text-decoration: underline; }
+.wr-facts .wr-spot { color: var(--text); font-weight: 600; }
+.wr-note { margin: .4rem 0 0; padding-left: .55rem; border-left: 2px solid var(--line); font-style: italic; font-size: .88rem; color: #3b434d; white-space: pre-wrap;
+  overflow-wrap: anywhere; }
+
+/* The heading's button stays clear of the sticky jump bar when the chip scrolls to it. */
+@media (max-width: 960px) { .col h2#s-res { scroll-margin-top: 124px; } }
+
+/* Today's bookings: one white list, the time first. */
+.wr-list { background: #fff; border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow-sm); overflow: hidden; margin-bottom: .7rem; }
+.wr-list-h { display: flex; align-items: baseline; justify-content: space-between; gap: .5rem; padding: .6rem 1rem; background: #fafbfc;
+  border-bottom: 1px solid var(--line); font-size: .86rem; }
+.wr-list-h span { color: var(--muted); font-weight: 600; font-variant-numeric: tabular-nums; }
+.wr-row { position: relative; display: grid; grid-template-columns: 58px minmax(0, 1fr); gap: .2rem .8rem; padding: .85rem 1rem .9rem; border-top: 1px solid var(--line); }
+.wr-list-h + .wr-row { border-top: 0; }
+.wr-row::before { content: ''; position: absolute; left: 0; top: .7rem; bottom: .7rem; width: 3px; border-radius: 0 3px 3px 0; background: transparent; }
+.wr-row.soon::before { background: var(--brand); }
+.wr-row.now::before { background: #e0a100; }
+.wr-row.late::before { background: var(--red); }
+/* 12-hour times ("12:30 PM") need a wider time column. */
+html[data-market="us"] .wr-row { grid-template-columns: 82px minmax(0, 1fr); }
+.wr-time { display: flex; flex-direction: column; align-items: flex-start; gap: .35rem; font-size: 1.2rem; font-weight: 800; letter-spacing: -.02em;
+  line-height: 1.1; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.wr-party { display: inline-flex; align-items: center; gap: .25rem; padding: .08rem .45rem .08rem .35rem; border-radius: 999px; background: var(--fill);
+  font-size: .8rem; font-weight: 700; letter-spacing: 0; }
+.wr-party .ic { color: var(--muted); }
+.wr-main { min-width: 0; }
+.wr-name { display: flex; align-items: center; flex-wrap: wrap; gap: .25rem .5rem; }
+.wr-name b { font-size: 1rem; font-weight: 700; overflow-wrap: anywhere; }
+.wr-hint { display: inline-flex; align-items: center; padding: .08rem .5rem; border-radius: 999px; font-size: .74rem; font-weight: 800; white-space: nowrap;
+  font-variant-numeric: tabular-nums; background: color-mix(in srgb, var(--brand) 10%, #fff); color: var(--brand); }
+.wr-hint.now { background: var(--amber-bg); color: var(--amber); }
+.wr-hint.late { background: var(--red-bg); color: var(--red); }
+.wr-acts { display: flex; gap: .45rem; margin-top: .65rem; }
+.wr-acts .btn { flex: 1; white-space: nowrap; padding-inline: .6rem; }
+.wr-empty { padding: .9rem 1rem; color: var(--faint); font-size: .88rem; }
+
+/* Arrived and did not come: folded, dimmed, with an undo. */
+.wr-done { border-top: 1px solid var(--line); }
+.wr-done > summary { list-style: none; display: flex; align-items: center; gap: .45rem; padding: .7rem 1rem; cursor: pointer; color: var(--muted);
+  font-size: .86rem; font-weight: 700; }
+.wr-done > summary::-webkit-details-marker { display: none; }
+.wr-done > summary:hover { background: #fafbfc; color: var(--text); }
+.wr-done > summary .ic { transition: transform .2s; color: var(--faint); }
+.wr-done[open] > summary .ic { transform: rotate(90deg); }
+.wr-row.off { grid-template-columns: 58px minmax(0, 1fr) auto; align-items: center; padding: .6rem .75rem .6rem 1rem; background: #fafbfc; }
+.wr-row.off .wr-time { font-size: 1rem; color: var(--muted); }
+html[data-market="us"] .wr-row.off { grid-template-columns: 82px minmax(0, 1fr) auto; }
+.wr-row.off .wr-name { flex-wrap: nowrap; }
+.wr-row.off .wr-name b { min-width: 0; font-size: .92rem; color: #3b434d; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wr-row.off .wr-facts { margin-top: .05rem; gap: .1rem .7rem; font-size: .8rem; }
+.wr-st { font-weight: 700; }
+.wr-st.ok, .wr-st.ok .ic { color: var(--green); }
+.wr-st.no, .wr-st.no .ic { color: var(--red); }
+.wr-undo { width: 36px; height: 36px; border-radius: 10px; color: var(--muted); }
+.wr-undo:hover { color: var(--text); }
+
+/* A spot booked for later today: a tag on its tile (amber within the hour, red once late). */
+.tcard .tres { align-self: flex-start; display: inline-flex; align-items: center; gap: .25rem; margin-top: .35rem; padding: .08rem .45rem .08rem .4rem;
+  border-radius: 999px; background: color-mix(in srgb, var(--brand) 9%, #fff); color: var(--brand); font-size: .72rem; font-weight: 800;
+  font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tcard .tres.soon, .tcard .tres.now { background: var(--amber-bg); color: var(--amber); }
+.tcard .tres.late { background: var(--red-bg); color: var(--red); }
+.tcard.mine { border-color: var(--brand); box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand) 18%, transparent); }
+.tcard.mine .small { color: var(--brand); font-weight: 700; }
+.wr-sheet .field > .lbl { font-size: .85rem; font-weight: 700; color: var(--text); margin-bottom: .35rem; }
+.wr-pick-hint { margin: 0 0 .6rem; font-size: .88rem; color: var(--muted); }
+.wr-seat-note { margin: -.6rem 0 .9rem; }
+.wr-seat-booked { margin-bottom: 1rem; min-height: 50px; }
+/* "No spot" stays in reach below a long list of spots. */
+.wr-seat-foot { position: sticky; bottom: calc(-1.1rem - env(safe-area-inset-bottom)); margin: .9rem -1.1rem calc(-1.1rem - env(safe-area-inset-bottom));
+  padding: .75rem 1.1rem calc(.9rem + env(safe-area-inset-bottom)); background: var(--surface); border-top: 1px solid var(--line); z-index: 1; }
+
+/* The booking at the top of a spot's sheet. */
+.wr-tbook { display: flex; align-items: flex-start; gap: .75rem; margin: 0 0 .9rem; padding: .8rem .85rem; border-radius: 14px;
+  background: color-mix(in srgb, var(--brand) 6%, #fff); border: 1px solid color-mix(in srgb, var(--brand) 18%, #fff); }
+.wr-tbook.now { background: var(--amber-bg); border-color: #f0d9a8; }
+.wr-tbook.late { background: var(--red-bg); border-color: #efc4be; }
+.wr-tbook-ic { flex: none; width: 36px; height: 36px; border-radius: 11px; display: grid; place-items: center; background: var(--brand); color: #fff; }
+.wr-tbook .grow { flex: 1; min-width: 0; }
+.wr-tbook .btn { flex: none; align-self: center; }
+@media (max-width: 420px) {
+  .wr-tbook { flex-wrap: wrap; }
+  .wr-tbook .grow { flex-basis: calc(100% - 50px); }
+  .wr-tbook .btn { width: 100%; }
+}

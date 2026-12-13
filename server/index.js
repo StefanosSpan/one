@@ -20,6 +20,8 @@ import { installSeo } from './seo.js';
 import { CONTENT } from './site-content.js';
 import { pushEndpointAllowed, validSubscriptionKeys, loadVapidKeys, sendPush, staffMessage } from './push.js';
 import { DEFAULT_TZ, venueClock, inWindow, cleanWindow, cleanZones, categoryVisible, happyHourActive, dishPrice } from './menu-rules.js';
+import { reservationSettings, availableTimes, openDays, dayTimes, localDay, addDays, zonedTime, validDay, validTime, validPhone, cleanEmailAddress, HOLDING,
+  GUEST_MAIL, dayText, timeText } from './reservations.js';
 
 const PUBLIC_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const PORT = Number(process.env.PORT) || 3000;
@@ -259,7 +261,14 @@ async function staffSession(req) {
   const memberId = accountId?.startsWith('s') ? accountId.slice(1) : '';
   const member = memberId ? (venue.settings.staff || []).find((m) => m.id === memberId) : null;
   if (memberId && (!member || member.role !== role)) return null; // removed or changed since login
-  return { venue, role, accountId: memberId ? 0 : Number(accountId) || 0, member };
+  return { venue, role, accountId: memberId ? 0 : Number(accountId) || 0, member, expires: Number(exp) };
+}
+
+// The owner stays signed in while they use the screens (e.g. the admin app on the phone's home screen): their login is
+// renewed for another OWNER_SESSION_HOURS, at most once a day. Staff PIN logins still end after a shift.
+function renewOwnerSession(req, res, session) {
+  if (!session?.accountId || session.expires - Date.now() > (OWNER_SESSION_HOURS - 24) * 3600_000) return;
+  setSession(req, res, session.venue, session.role, session.accountId);
 }
 
 const requireStaff = (...roles) => (req, res, next) => {
@@ -268,6 +277,7 @@ const requireStaff = (...roles) => (req, res, next) => {
     if (session.role !== 'admin' && roles.length && !roles.includes(session.role)) {
       return res.status(403).json({ error: 'Δεν έχετε πρόσβαση' });
     }
+    renewOwnerSession(req, res, session);
     req.venue = session.venue;
     req.role = session.role;
     req.accountId = session.accountId;
@@ -508,12 +518,25 @@ const staffLink = (venue, req) => (BASE_DOMAIN ? `${venueOrigin(venue, req)}/sta
 
 const staffChannel = (venue) => `staff:${venue.id}`;
 
-// Notifications on the waiters' phones, also with the screen locked (see push.js): new calls, orders waiting for
-// approval and orders ready to serve, as the waiter screen beeps for them. A waiter with zones gets only their tables.
+// Notifications on the staff's phones, also with the screen locked (see push.js). A phone subscribed from the waiter
+// screen gets what the waiter screen beeps for (new calls, orders waiting for approval, orders ready to serve) and
+// reservation requests; a waiter with zones gets only their tables. A phone subscribed from the admin screen gets the
+// topics the owner chose there and opens the admin screen.
 let vapid = null;
 const pushKeys = async () => (vapid ||= await loadVapidKeys(db));
 const pushed = new Map(); // what was already sent, so an event repeated by the screens is not sent twice
 const pushSubject = (venue) => APP_URL || MAIN_URLS[venue.market] || 'https://kalimenu.gr';
+const PUSH_TOPICS = ['reservations', 'orders', 'calls', 'reviews'];
+const parseTopics = (v) => String(v || '').split(',').filter((x) => PUSH_TOPICS.includes(x));
+const TOPIC_OF = { call: 'calls', pending: 'orders', takeaway: 'orders', reservation: 'reservations', 'reservation-cancel': 'reservations', feedback: 'reviews' };
+// Waiter screens: their own events, and the bookings that need an answer or change today.
+function waiterWants(venue, event, data) {
+  if (['call', 'pending', 'ready'].includes(event)) return true;
+  if (event === 'reservation') return data.status === 'pending' || data.day === localDay(venueTz(venue));
+  if (event === 'reservation-cancel') return data.day === localDay(venueTz(venue));
+  return false;
+}
+const ADMIN_PAGES = { reservations: '/staff/admin?tab=reservations', reviews: '/staff/admin', orders: '/staff/waiter', calls: '/staff/waiter' };
 function pushStaff(venue, event, data) {
   const message = staffMessage(venue, event, data);
   const key = `${venue.id}:${message?.tag}:${event}:${data.paymentMethod || ''}`;
@@ -521,17 +544,29 @@ function pushStaff(venue, event, data) {
   pushed.set(key, Date.now());
   for (const [k, at] of pushed) if (Date.now() - at > 3600_000) pushed.delete(k);
   (async () => {
-    // A subscription lasts as long as a staff login; the waiter screen renews it whenever it opens.
+    // A waiter's subscription lasts as long as a staff login (the waiter screen renews it whenever it opens); the
+    // admin app's as long as the owner's login.
     const since = new Date(Date.now() - SESSION_HOURS * 3600_000).toISOString();
-    const subs = await db.all('SELECT * FROM push_subscriptions WHERE venue_id = ? AND updated_at > ?', [venue.id, since]);
+    const ownerSince = new Date(Date.now() - OWNER_SESSION_HOURS * 3600_000).toISOString();
+    const subs = await db.all("SELECT * FROM push_subscriptions WHERE venue_id = ? AND (updated_at > ? OR (topics != '' AND updated_at > ?))",
+      [venue.id, since, ownerSince]);
     if (!subs.length) return;
     const staff = venue.settings.staff || [];
     const subject = pushSubject(venue);
-    const body = { ...message, url: '/staff/waiter', at: Date.now() };
+    const topic = TOPIC_OF[event];
     await Promise.all(subs.map(async (sub) => {
       const member = sub.member_id ? staff.find((m) => m.id === sub.member_id && m.role === sub.role) : null;
       if (sub.member_id && !member) return db.run('DELETE FROM push_subscriptions WHERE id = ?', [sub.id]);
-      if (member?.zones?.length && !member.zones.includes(data.tableZone || '')) return null;
+      const topics = sub.role === 'admin' ? parseTopics(sub.topics) : [];
+      let url = '/staff/waiter';
+      if (topics.length || (sub.role === 'admin' && sub.topics === 'none')) {
+        if (!topic || !topics.includes(topic)) return null;
+        url = ADMIN_PAGES[topic];
+      } else {
+        if (!waiterWants(venue, event, data)) return null;
+        if (member?.zones?.length && !String(event).startsWith('reservation') && !member.zones.includes(data.tableZone || '')) return null;
+      }
+      const body = { ...message, url, at: Date.now() };
       const status = await sendPush(sub, body, { vapid: await pushKeys(), subject }).catch((e) => { console.error('push', e.message); return 0; });
       if (status === 404 || status === 410) await db.run('DELETE FROM push_subscriptions WHERE id = ?', [sub.id]);
       return null;
@@ -586,6 +621,8 @@ app.get('/api/public/table/:token', wrap(async (req, res) => {
     welcome: cleanWelcome(s.welcome),
     // From a table the start screen can also open the pick-up menu (the venue's public menu link).
     takeawayUrl: takeawayOn(venue) ? `/m/${venue.slug}` : '',
+    // The venue's own booking page, when it takes reservations here (else the start screen links to bookingUrl, if any).
+    bookingPage: bookingOn(venue) ? `/m/${venue.slug}/book` : '',
     table: { label: table.label, kind: table.kind, zone: table.zone, allInclusive: table.all_inclusive },
     happyHour: happy ? { label: s.happyHour?.label || {}, to: s.happyHour?.to || '' } : null,
     announcement: ann?.active && (ann.text?.el || ann.text?.en || ann.itemId) ? { text: ann.text || {}, itemId: ann.itemId || null } : null,
@@ -668,6 +705,7 @@ async function placeOrder(venue, table, body, extra = null, { staff = '' } = {})
   const order = await loadOrder(venue.id, orderId);
   emit(staffChannel(venue), 'order:new', order);
   if (order.status === 'pending') pushStaff(venue, 'pending', order);
+  else if (order.channel === 'takeaway') pushStaff(venue, 'takeaway', order);
   if (!extra) await notifyTable(table.id);
   return order;
 }
@@ -707,6 +745,7 @@ app.get('/api/public/menu/:slug', wrap(async (req, res) => {
     feedback: s.feedback !== false,
     loyalty: null,
     welcome: cleanWelcome(s.welcome),
+    bookingPage: bookingOn(venue) ? `/m/${venue.slug}/book` : '',
     payments: { provider: 'off', tips: [], roomCharge: false },
     table: { label: '', kind: 'takeaway', zone: '', allInclusive: false },
     happyHour: happy ? { label: s.happyHour?.label || {}, to: s.happyHour?.to || '' } : null,
@@ -743,6 +782,262 @@ app.get('/api/public/pickup/:code', wrap(async (req, res) => {
   const o = await loadOrder(row.venue_id, row.id);
   res.json({ id: o.id, status: o.status, total: o.total, etaAt: o.etaAt, pickupAt: o.customer?.pickupAt || '', createdAt: o.createdAt,
     items: o.items.map((i) => ({ name: i.name, qty: i.qty, price: i.price, options: i.options })) });
+}));
+
+// ---------------------------------------------------------------------------
+// Table reservations (rules in reservations.js). Guests book from the menu's start screen or the venue's booking page
+// (/m/<code>/book) and follow the booking at /b/<code>; the staff confirm or decline requests, take bookings by phone,
+// and on the day mark who arrived and who did not come.
+// ---------------------------------------------------------------------------
+const bookingRules = (venue) => reservationSettings(venue.settings.reservations);
+const bookingOn = (venue) => bookingRules(venue).enabled && !features(venue).inactive;
+const venueTz = (venue) => venue.settings.timezone || DEFAULT_TZ;
+const GUEST_EMAIL_LANGS = ['el', 'en'];
+const RESERVATION_KEEP_DAYS = 400;
+
+const mapReservation = (r) => r && {
+  id: r.id, code: r.code, day: r.day, time: r.time, party: Number(r.party), name: r.name, phone: r.phone || '', email: r.email || '',
+  note: r.note || '', lang: r.lang || 'el', status: r.status, source: r.source || 'guest', tableId: r.table_id || null,
+  tableLabel: r.table_label || '', tableKind: r.table_kind || '', reply: r.reply || '', handledBy: r.handled_by || '',
+  createdAt: r.created_at, updatedAt: r.updated_at,
+};
+const RESERVATION_SELECT = `SELECT r.*, t.label AS table_label, t.kind AS table_kind FROM reservations r
+  LEFT JOIN tables t ON t.id = r.table_id AND t.venue_id = r.venue_id`;
+const loadReservation = async (venueId, id) => mapReservation(await db.get(`${RESERVATION_SELECT} WHERE r.venue_id = ? AND r.id = ?`, [venueId, id]));
+
+/** Guests holding places at each time of a day ('HH:MM' -> guests). */
+async function bookedAt(t, venueId, day, exceptId = 0) {
+  const rows = await t.all(`SELECT time, SUM(party) AS guests FROM reservations WHERE venue_id = ? AND day = ? AND id != ?
+    AND status IN (${HOLDING.map(() => '?').join(', ')}) GROUP BY time`, [venueId, day, exceptId, ...HOLDING]);
+  return Object.fromEntries(rows.map((r) => [r.time, Number(r.guests)]));
+}
+
+/** What the guest's booking page needs: the venue, the rules and the days that can be booked. */
+function bookingInfo(venue) {
+  const rules = bookingRules(venue);
+  const on = bookingOn(venue);
+  const tz = venueTz(venue);
+  return {
+    enabled: on, restaurant: publicRestaurant(venue), slug: venue.slug, languages: venue.settings.languages,
+    defaultLanguage: venue.settings.defaultLanguage, startLanguage: startLanguage(venue), today: localDay(tz),
+    rules: on ? { maxParty: rules.maxParty, ahead: rules.ahead, auto: rules.auto, note: rules.note, slot: rules.slot } : null,
+    days: on ? openDays(rules, { tz }) : [],
+  };
+}
+
+// Where the guest follows the booking (also in the e-mails).
+const bookingLink = (req, code) => `${baseUrl(req)}/b/${code}`;
+
+function mailGuest(req, venue, r, kind) {
+  if (!r.email || !GUEST_MAIL.el[kind]) return;
+  const lang = GUEST_EMAIL_LANGS.includes(r.lang) ? r.lang : 'en';
+  const w = GUEST_MAIL[lang];
+  const [title, line] = w[kind];
+  const name = venue.settings.restaurant?.name || venue.name;
+  const phone = venue.settings.restaurant?.phone || '';
+  sendMail({
+    to: r.email,
+    subject: `${name}: ${title}`,
+    text: [`${title}.`, line, '', `${name}`, `${dayText(r.day, lang)} · ${timeText(r.time, venue.market)} · ${w.people(r.party)}`,
+      r.reply ? `\n${w.message}: ${r.reply}` : '', phone ? `${w.call}: ${phone}` : '', '', `${w.follow}: ${bookingLink(req, r.code)}`]
+      .filter((x, i, a) => x !== '' || a[i - 1] !== '').join('\n'),
+  });
+}
+
+// The staff screens reload what they show; the event itself carries no guest details (the kitchen hears it too).
+function reservationChanged(venue, r, event = 'reservation:update') {
+  emit(staffChannel(venue), event, { id: r.id, day: r.day, time: r.time, status: r.status, source: r.source });
+  emit(`booking:${r.code}`, 'booking:update', { status: r.status });
+}
+
+// The guest's booking page and its times.
+app.get('/api/public/menu/:slug/booking', wrap(async (req, res) => {
+  res.json(bookingInfo(await venueBySlugPublic(req)));
+}));
+
+app.get('/api/public/menu/:slug/booking/times', wrap(async (req, res) => {
+  const venue = await venueBySlugPublic(req);
+  if (!bookingOn(venue)) fail(403, 'booking_disabled');
+  const rules = bookingRules(venue);
+  const day = String(req.query.day || '');
+  if (!validDay(day)) fail(400, 'bad_day');
+  const party = Math.min(Math.max(Math.trunc(Number(req.query.party)) || 2, 1), rules.maxParty);
+  const times = availableTimes(rules, day, party, { tz: venueTz(venue), booked: await bookedAt(db, venue.id, day) });
+  res.json({ day, party, times: times.map((x) => ({ time: x.time, open: x.open })) });
+}));
+
+app.post('/api/public/menu/:slug/booking', wrap(async (req, res) => {
+  const venue = await venueBySlugPublic(req);
+  if (!bookingOn(venue)) fail(403, 'booking_disabled');
+  if (!rateLimit(`booking-try:${venue.id}:${req.ip}`, 30, 10 * 60_000)) fail(429, 'too_many_requests');
+  const rules = bookingRules(venue);
+  const b = req.body || {};
+  const day = String(b.day || '');
+  const time = String(b.time || '');
+  const party = Math.trunc(Number(b.party));
+  const name = cleanText(b.name, 60);
+  const phone = cleanText(b.phone, 30);
+  const email = cleanEmailAddress(b.email);
+  if (!validDay(day) || !validTime(time)) fail(400, 'bad_time');
+  if (!(party >= 1)) fail(400, 'bad_party');
+  if (party > rules.maxParty) fail(400, 'party_too_large');
+  if (name.length < 2 || !validPhone(phone)) fail(400, 'bad_contact');
+  if (String(b.email || '').trim() && !email) fail(400, 'bad_email');
+  const lang = LANGS.includes(b.lang) ? b.lang : 'el';
+  const created = await db.tx(async (t) => {
+    // Checked again inside the transaction, so two guests never take the last places at once.
+    const slot = availableTimes(rules, day, party, { tz: venueTz(venue), booked: await bookedAt(t, venue.id, day) }).find((x) => x.time === time);
+    if (!slot) fail(409, 'time_unavailable');
+    if (!slot.open) fail(409, 'time_full');
+    const digits = phone.replace(/\D/g, '');
+    const same = await t.all(`SELECT phone FROM reservations WHERE venue_id = ? AND day = ? AND status IN (${HOLDING.map(() => '?').join(', ')})`,
+      [venue.id, day, ...HOLDING]);
+    if (same.some((r) => String(r.phone).replace(/\D/g, '') === digits)) fail(409, 'already_booked');
+    // A few bookings an hour from one address (a family or a company booking more than one table at most).
+    if (!rateLimit(`booking:${venue.id}:${req.ip}`, 6, 3600_000)) fail(429, 'too_many_requests');
+    const code = randomBytes(12).toString('base64url');
+    const at = now();
+    const id = await t.insert(`INSERT INTO reservations (venue_id, code, day, time, party, name, phone, email, note, lang, status, source, guest_id, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'guest', ?, ?, ?)`, [venue.id, code, day, time, party, name, phone, email, cleanText(b.note, 300), lang,
+      rules.auto ? 'confirmed' : 'pending', cleanText(b.guestId, 64), at, at]);
+    return id;
+  });
+  const r = await loadReservation(venue.id, created);
+  reservationChanged(venue, r, 'reservation:new');
+  pushStaff(venue, 'reservation', r);
+  mailGuest(req, venue, r, r.status);
+  res.status(201).json({ code: r.code, status: r.status, url: `/b/${r.code}` });
+}));
+
+// The guest follows the booking with its code, and can cancel it until its time.
+async function bookingByCode(req) {
+  const row = await db.get('SELECT * FROM reservations WHERE code = ?', [String(req.params.code)]);
+  if (!row || otherVenue(req, row.venue_id)) fail(404, 'not_found');
+  const venue = await getVenue(row.venue_id);
+  if (!venue || venue.status === 'suspended') fail(404, 'not_found');
+  req.venue = venue;
+  return { venue, r: mapReservation(row) };
+}
+const bookingAhead = (venue, r) => zonedTime(r.day, r.time, venueTz(venue)).getTime() > Date.now();
+app.get('/api/public/booking/:code', wrap(async (req, res) => {
+  const { venue, r } = await bookingByCode(req);
+  res.json({
+    status: r.status, day: r.day, time: r.time, party: r.party, name: r.name, note: r.note, reply: r.reply, lang: r.lang,
+    canCancel: ['pending', 'confirmed'].includes(r.status) && bookingAhead(venue, r),
+    restaurant: publicRestaurant(venue), slug: venue.slug, languages: venue.settings.languages, defaultLanguage: venue.settings.defaultLanguage,
+    startLanguage: startLanguage(venue), bookingOpen: bookingOn(venue), today: localDay(venueTz(venue)),
+  });
+}));
+app.get('/api/public/booking/:code/stream', wrap(async (req, res) => {
+  const { r } = await bookingByCode(req);
+  subscribe(`booking:${r.code}`, req, res);
+}));
+app.post('/api/public/booking/:code/cancel', wrap(async (req, res) => {
+  if (!rateLimit(`booking-cancel:${req.ip}`, 10, 10 * 60_000)) fail(429, 'too_many_requests');
+  const { venue, r } = await bookingByCode(req);
+  if (r.status === 'cancelled') return res.json({ ok: true, status: r.status });
+  if (!['pending', 'confirmed'].includes(r.status) || !bookingAhead(venue, r)) fail(409, 'cannot_cancel');
+  await db.run("UPDATE reservations SET status = 'cancelled', handled_by = 'guest', updated_at = ? WHERE id = ?", [now(), r.id]);
+  const updated = await loadReservation(venue.id, r.id);
+  reservationChanged(venue, updated);
+  pushStaff(venue, 'reservation-cancel', updated);
+  res.json({ ok: true, status: updated.status });
+}));
+
+// Staff: the reservations of some days, bookings taken by phone, and answers to the guests' requests.
+const STAFF_STATUSES = ['confirmed', 'declined', 'cancelled', 'arrived', 'no_show', 'pending'];
+
+/** What the waiter screen shows: today's reservations and the requests still waiting for an answer. */
+async function reservationsOverview(venue) {
+  if (!bookingRules(venue).enabled) return null;
+  const today = localDay(venueTz(venue));
+  const rows = (await db.all(`${RESERVATION_SELECT} WHERE r.venue_id = ? AND ((r.day = ? AND r.status IN ('pending', 'confirmed', 'arrived', 'no_show'))
+    OR (r.day > ? AND r.status = 'pending')) ORDER BY r.day, r.time, r.id`, [venue.id, today, today])).map(mapReservation);
+  return { today, list: rows, pending: rows.filter((r) => r.status === 'pending').length };
+}
+
+app.get('/api/staff/reservations', requireStaff('waiter'), wrap(async (req, res) => {
+  const tz = venueTz(req.venue);
+  const today = localDay(tz);
+  const from = validDay(req.query.from) ? req.query.from : today;
+  let to = validDay(req.query.to) ? req.query.to : from;
+  if (to < from) to = from;
+  if (to > addDays(from, 92)) to = addDays(from, 92);
+  const list = (await db.all(`${RESERVATION_SELECT} WHERE r.venue_id = ? AND r.day >= ? AND r.day <= ? ORDER BY r.day, r.time, r.id`,
+    [req.venue.id, from, to])).map(mapReservation);
+  const pending = await db.get("SELECT COUNT(*) AS n FROM reservations WHERE venue_id = ? AND status = 'pending' AND day >= ?", [req.venue.id, today]);
+  const rules = bookingRules(req.venue);
+  res.json({ today, from, to, list, pending: Number(pending.n) || 0, enabled: rules.enabled, auto: rules.auto, maxParty: rules.maxParty,
+    capacity: rules.capacity, times: dayTimes(rules, from) });
+}));
+
+async function staffSpot(req, id) {
+  if (id == null || id === '' || id === 0) return null;
+  const table = await db.get("SELECT id FROM tables WHERE id = ? AND venue_id = ? AND kind != 'takeaway'", [Number(id) || 0, req.venue.id]);
+  if (!table) fail(404, 'Η θέση δεν βρέθηκε');
+  return table.id;
+}
+
+// A booking taken by phone or at the door: confirmed at once, whatever the hours or the places left (the staff decide).
+app.post('/api/staff/reservations', requireStaff('waiter'), wrap(async (req, res) => {
+  const b = req.body || {};
+  const day = String(b.day || '');
+  const time = String(b.time || '');
+  const party = Math.trunc(Number(b.party));
+  const name = cleanText(b.name, 60);
+  const phone = cleanText(b.phone, 30);
+  const email = cleanEmailAddress(b.email);
+  if (!validDay(day)) fail(400, 'Μη έγκυρη ημερομηνία');
+  if (!validTime(time)) fail(400, 'Μη έγκυρη ώρα');
+  if (!(party >= 1 && party <= 200)) fail(400, 'Μη έγκυρος αριθμός ατόμων');
+  if (name.length < 2) fail(400, 'Γράψτε το όνομα της κράτησης');
+  if (phone && !validPhone(phone)) fail(400, 'Μη έγκυρο τηλέφωνο');
+  if (String(b.email || '').trim() && !email) fail(400, 'Μη έγκυρο e-mail');
+  const tableId = await staffSpot(req, b.tableId);
+  const lang = LANGS.includes(b.lang) ? b.lang : req.venue.market === 'us' ? 'en' : 'el';
+  const at = now();
+  const id = await db.insert(`INSERT INTO reservations (venue_id, code, day, time, party, name, phone, email, note, lang, status, source, table_id, handled_by, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', 'staff', ?, ?, ?, ?)`, [req.venue.id, randomBytes(12).toString('base64url'), day, time, party, name, phone,
+    email, cleanText(b.note, 300), lang, tableId, staffName(req), at, at]);
+  const r = await loadReservation(req.venue.id, id);
+  reservationChanged(req.venue, r, 'reservation:new');
+  mailGuest(req, req.venue, r, 'confirmed');
+  res.status(201).json(r);
+}));
+
+app.put('/api/staff/reservations/:id', requireStaff('waiter'), wrap(async (req, res) => {
+  const r = await loadReservation(req.venue.id, Number(req.params.id) || 0);
+  if (!r) fail(404, 'Η κράτηση δεν βρέθηκε');
+  const b = req.body || {};
+  const next = { day: r.day, time: r.time, party: r.party, name: r.name, phone: r.phone, email: r.email, note: r.note, status: r.status,
+    tableId: r.tableId, reply: r.reply };
+  if (b.status !== undefined) {
+    if (!STAFF_STATUSES.includes(b.status)) fail(400, 'Μη έγκυρη κατάσταση');
+    next.status = b.status;
+  }
+  if (b.day !== undefined) { if (!validDay(b.day)) fail(400, 'Μη έγκυρη ημερομηνία'); next.day = b.day; }
+  if (b.time !== undefined) { if (!validTime(b.time)) fail(400, 'Μη έγκυρη ώρα'); next.time = b.time; }
+  if (b.party !== undefined) {
+    const party = Math.trunc(Number(b.party));
+    if (!(party >= 1 && party <= 200)) fail(400, 'Μη έγκυρος αριθμός ατόμων');
+    next.party = party;
+  }
+  if (b.name !== undefined) { next.name = cleanText(b.name, 60); if (next.name.length < 2) fail(400, 'Γράψτε το όνομα της κράτησης'); }
+  if (b.phone !== undefined) { next.phone = cleanText(b.phone, 30); if (next.phone && !validPhone(next.phone)) fail(400, 'Μη έγκυρο τηλέφωνο'); }
+  if (b.email !== undefined) { next.email = cleanEmailAddress(b.email); if (String(b.email || '').trim() && !next.email) fail(400, 'Μη έγκυρο e-mail'); }
+  if (b.note !== undefined) next.note = cleanText(b.note, 300);
+  if (b.reply !== undefined) next.reply = cleanText(b.reply, 300);
+  if (b.tableId !== undefined) next.tableId = await staffSpot(req, b.tableId);
+  await db.run(`UPDATE reservations SET day = ?, time = ?, party = ?, name = ?, phone = ?, email = ?, note = ?, status = ?, table_id = ?, reply = ?,
+    handled_by = ?, updated_at = ? WHERE id = ? AND venue_id = ?`, [next.day, next.time, next.party, next.name, next.phone, next.email, next.note, next.status,
+    next.tableId, next.reply, staffName(req), now(), r.id, req.venue.id]);
+  const updated = await loadReservation(req.venue.id, r.id);
+  reservationChanged(req.venue, updated);
+  // The guest hears about answers and changes that matter to them.
+  if (updated.status !== r.status && ['confirmed', 'declined'].includes(updated.status) && r.status === 'pending') mailGuest(req, req.venue, updated, updated.status);
+  else if (updated.status === 'cancelled' && r.status !== 'cancelled') mailGuest(req, req.venue, updated, 'cancelled');
+  else if (['pending', 'confirmed'].includes(updated.status) && (updated.day !== r.day || updated.time !== r.time)) mailGuest(req, req.venue, updated, 'moved');
+  res.json(updated);
 }));
 
 // Handing over a pick-up order: it gets its own receipt (it is not part of a table's bill).
@@ -996,6 +1291,7 @@ function venueSummary(venue) {
 app.get('/api/staff/me', wrap(async (req, res) => {
   const session = await staffSession(req);
   if (!session) return res.status(401).json({ error: 'Απαιτείται σύνδεση' });
+  renewOwnerSession(req, res, session);
   res.json({ role: session.role, owner: !!session.accountId, restaurant: session.venue.settings.restaurant?.name,
     venue: venueSummary(session.venue), member: session.member ? { name: session.member.name, zones: session.member.zones || [] } : null,
     stations: stationsOf(session.venue) });
@@ -1004,16 +1300,26 @@ app.get('/api/staff/me', wrap(async (req, res) => {
 app.get('/api/staff/stream', requireStaff(), (req, res) => subscribe(staffChannel(req.venue), req, res));
 
 // The waiter's phone subscribes to notifications (and renews it each time the screen opens), or stops them.
-app.get('/api/staff/push', requireStaff('waiter'), wrap(async (req, res) => res.json({ publicKey: (await pushKeys()).publicKey })));
+app.get('/api/staff/push', requireStaff('waiter'), wrap(async (req, res) => {
+  const sub = req.query.endpoint ? await db.get('SELECT topics FROM push_subscriptions WHERE endpoint = ? AND venue_id = ?', [String(req.query.endpoint), req.venue.id]) : null;
+  res.json({ publicKey: (await pushKeys()).publicKey, topics: sub ? parseTopics(sub.topics) : null });
+}));
 app.post('/api/staff/push', requireStaff('waiter'), wrap(async (req, res) => {
   const { endpoint, keys } = req.body || {};
   if (!pushEndpointAllowed(endpoint, { allowLocal: !PRODUCTION }) || !validSubscriptionKeys(keys)) fail(400, 'bad_subscription');
   if (!rateLimit(`push:${req.venue.id}`, 60, 60_000)) fail(429, 'too_many_requests');
-  const isNew = !(await db.get('SELECT id FROM push_subscriptions WHERE endpoint = ?', [endpoint]));
+  const existing = await db.get('SELECT id, venue_id, topics FROM push_subscriptions WHERE endpoint = ?', [endpoint]);
+  const isNew = !existing;
+  // The admin app picks its topics ('none' = it asked for none); the waiter screen renewing the same phone keeps them.
+  let topics = '';
+  if (req.role === 'admin') {
+    if (Array.isArray(req.body?.topics)) topics = PUSH_TOPICS.filter((x) => req.body.topics.includes(x)).join(',') || 'none';
+    else if (existing?.venue_id === req.venue.id) topics = existing.topics || '';
+  }
   await db.tx(async (t) => {
     await t.run('DELETE FROM push_subscriptions WHERE endpoint = ?', [endpoint]);
-    await t.insert('INSERT INTO push_subscriptions (venue_id, role, member_id, endpoint, p256dh, auth, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      [req.venue.id, req.role, req.member?.id || '', endpoint, keys.p256dh, keys.auth, now()]);
+    await t.insert('INSERT INTO push_subscriptions (venue_id, role, member_id, endpoint, p256dh, auth, topics, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      [req.venue.id, req.role, req.member?.id || '', endpoint, keys.p256dh, keys.auth, topics, now()]);
     // At most 100 phones per venue: the oldest go.
     const extra = await t.all('SELECT id FROM push_subscriptions WHERE venue_id = ? ORDER BY updated_at DESC, id DESC LIMIT 1000 OFFSET 100', [req.venue.id]);
     for (const { id } of extra) await t.run('DELETE FROM push_subscriptions WHERE id = ?', [id]);
@@ -1023,11 +1329,11 @@ app.post('/api/staff/push', requireStaff('waiter'), wrap(async (req, res) => {
   let sent = null;
   if (isNew) {
     const message = staffMessage(req.venue, 'welcome', { restaurant: req.venue.settings.restaurant?.name });
-    sent = await sendPush({ endpoint, ...keys }, { ...message, url: '/staff/waiter', at: Date.now() }, { vapid: await pushKeys(), subject: pushSubject(req.venue) })
+    sent = await sendPush({ endpoint, ...keys }, { ...message, url: topics ? '/staff/admin' : '/staff/waiter', at: Date.now() }, { vapid: await pushKeys(), subject: pushSubject(req.venue) })
       .catch((e) => { console.error('push', e.message); return 0; });
     if (!(sent >= 200 && sent < 300)) await db.run('DELETE FROM push_subscriptions WHERE endpoint = ?', [endpoint]);
   }
-  res.status(201).json({ ok: true, sent });
+  res.status(201).json({ ok: true, sent, topics: parseTopics(topics) });
 }));
 app.post('/api/staff/push/off', requireStaff('waiter'), wrap(async (req, res) => {
   await db.run('DELETE FROM push_subscriptions WHERE endpoint = ? AND venue_id = ?', [String(req.body?.endpoint || ''), req.venue.id]);
@@ -1053,7 +1359,8 @@ app.get('/api/staff/overview', requireStaff(), wrap(async (req, res) => {
   const ready = new Map();
   for (const g of guests) { const l = await loyaltyFor(req.venue, g); if (l?.ready) ready.set(g, l.reward); }
   for (const o of orders) if (ready.has(o.guestId)) o.loyaltyReward = ready.get(o.guestId);
-  res.json({ role: req.role, requireApproval: req.venue.settings.requireApproval, tables: tableSummaries, orders, calls });
+  res.json({ role: req.role, requireApproval: req.venue.settings.requireApproval, tables: tableSummaries, orders, calls,
+    reservations: req.role === 'kitchen' ? null : await reservationsOverview(req.venue) });
 }));
 
 const TRANSITIONS = {
@@ -1363,6 +1670,7 @@ app.post('/api/public/receipt/:token/feedback', wrap(async (req, res) => {
   await db.insert('INSERT INTO feedback (venue_id, receipt_id, table_label, rating, comment, lang, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
     [r.venue_id, r.id, r.table_label, rating, cleanText(req.body?.comment, 1000), lang, now()]);
   const venue = await getVenue(r.venue_id);
+  if (venue) pushStaff(venue, 'feedback', { id: `r${r.id}`, rating, comment: cleanText(req.body?.comment, 1000), tableLabel: r.table_label });
   res.json({ ok: true, reviewUrl: rating >= 4 ? venue?.settings.restaurant?.reviewUrl || '' : '' });
 }));
 
@@ -1376,6 +1684,7 @@ async function startFeedback(req, res, venue, label) {
   const lang = LANGS.includes(req.body?.lang) ? req.body.lang : 'el';
   await db.insert('INSERT INTO feedback (venue_id, receipt_id, table_label, rating, comment, lang, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
     [venue.id, null, label, rating, cleanText(req.body?.comment, 1000), lang, now()]);
+  pushStaff(venue, 'feedback', { id: `g${guest}:${Date.now()}`, rating, comment: cleanText(req.body?.comment, 1000), tableLabel: label });
   res.json({ ok: true, reviewUrl: rating >= 4 ? cleanUrl(venue.settings.restaurant?.reviewUrl) : '' });
 }
 app.post('/api/public/table/:token/feedback', wrap(async (req, res) => {
@@ -1455,7 +1764,8 @@ const adminSettings = async (req) => {
   s.vivaConnect = isv ? { available: true, environment: isv.environment, feePercent: isv.feePercent, feeCents: isv.feeCents } : { available: false };
   return { ...s, zones: await zonesOf(req.venue.id), defaultPrepMinutes: s.defaultPrepMinutes || 15, staff: s.staff || [], stations: stationsOf(req.venue), allLanguages: LANGS, database: db.dialect, venue: venueSummary(req.venue),
     staffUrl: BASE_DOMAIN && !req.venue.settings.publicBaseUrl ? staffLink(req.venue, req) : `${baseUrl(req)}/staff?v=${req.venue.slug}`,
-    menuUrl: `${baseUrl(req)}/m/${req.venue.slug}`, demoPaymentsAllowed: canUseDemoPayments(req.venue) };
+    menuUrl: `${baseUrl(req)}/m/${req.venue.slug}`, demoPaymentsAllowed: canUseDemoPayments(req.venue),
+    reservations: bookingRules(req.venue), bookingUrl: `${baseUrl(req)}/m/${req.venue.slug}/book`, timezone: venueTz(req.venue) };
 };
 
 // The demo "online payment" marks bills as paid without taking money, so real venues cannot switch it on in production.
@@ -1566,6 +1876,10 @@ admin.put('/settings', wrap(async (req, res) => {
   }
   if (typeof b.feedback === 'boolean') await set('feedback', b.feedback);
   if (b.welcome && typeof b.welcome === 'object') await set('welcome', cleanWelcome(b.welcome));
+  // A partial change (e.g. only {enabled}) keeps the other rules.
+  if (b.reservations && typeof b.reservations === 'object') {
+    await set('reservations', reservationSettings({ ...bookingRules(req.venue), ...b.reservations }));
+  }
   if (b.takeaway && typeof b.takeaway === 'object') {
     await set('takeaway', { enabled: !!b.takeaway.enabled, minMinutes: Math.min(Math.max(Math.trunc(Number(b.takeaway.minMinutes)) || 20, 5), 240) });
   }
@@ -2701,6 +3015,12 @@ const venueOfRow = async (row) => row && getVenue(row.venue_id);
 app.get('/t/:token', toVenueAddress(async (req) => venueOfRow(await db.get('SELECT venue_id FROM tables WHERE token = ?', [String(req.params.token)]))),
   page('customer.html'));
 app.get('/m/:slug', toVenueAddress((req) => venueBySlug(req.params.slug)), menuPage);
+// The booking page of a venue, a short link to it on the venue's own address, and the guest's booking.
+app.get('/m/:slug/book', toVenueAddress((req) => venueBySlug(req.params.slug)), page('book.html'));
+app.get('/book', (req, res, next) => (req.hostVenue ? res.redirect(302, `/m/${req.hostVenue.slug}/book`) : next()));
+// A guest's booking is private: not for search engines, and its address is not passed on to the sites it links to.
+app.get('/b/:code', toVenueAddress(async (req) => venueOfRow(await db.get('SELECT venue_id FROM reservations WHERE code = ?', [String(req.params.code)]))),
+  (req, res, next) => { res.set({ 'X-Robots-Tag': 'noindex', 'Referrer-Policy': 'no-referrer' }); next(); }, page('book.html'));
 app.get('/r/:token', toVenueAddress(async (req) => venueOfRow(await db.get('SELECT venue_id FROM receipts WHERE token = ?', [String(req.params.token)]))),
   page('receipt.html'));
 app.get('/staff', toVenueAddress(async (req) => (req.query.v ? venueBySlug(String(req.query.v)) : null)), page('staff/login.html'));
@@ -2810,6 +3130,12 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   if (PRODUCTION && process.env.DEMO_VENUE !== 'off') {
     setInterval(() => resetDemoVenue().catch((e) => console.error('demo reset failed', e)), 24 * 3600_000).unref();
   }
+  // Reservations are kept for a year (the venue's own history of no-shows and regulars), then deleted with the
+  // guests' names and phones.
+  const forgetOldBookings = () => db.run('DELETE FROM reservations WHERE day < ?', [addDays(localDay(DEFAULT_TZ), -RESERVATION_KEEP_DAYS)])
+    .catch((e) => console.error('old reservations', e.message));
+  setTimeout(forgetOldBookings, 5 * 60_000).unref();
+  setInterval(forgetOldBookings, 24 * 3600_000).unref();
   // Copy the shared images into the database, and add the photos to a demo menu created before photos existed.
   loadSharedAssets().then(async () => {
     for (const demo of await db.all('SELECT id FROM venues WHERE is_demo = 1')) await addSamplePhotos(demo.id);

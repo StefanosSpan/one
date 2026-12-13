@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="el">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#ffffff">
+  <!-- A guest's booking (/b/<code>) is private, and the booking form lives with the venue's menu. -->
+  <meta name="robots" content="noindex">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <title>Booking</title>
+  <link rel="stylesheet" href="/css/app.css">
+  <link rel="stylesheet" href="/css/customer.css">
+  <link rel="stylesheet" href="/css/book.css">
+</head>
+<body class="book-page">
+  <div id="toasts" role="status" aria-live="polite"></div>
+  <div id="offline" class="offline" hidden></div>
+
+  <header class="top">
+    <div class="top-inner">
+      <a class="back-pill" id="backLink" href="/" hidden></a>
+      <div class="brand">
+        <div class="logo" id="logo" hidden></div>
+        <div class="name" id="rname"></div>
+      </div>
+      <button class="lang-btn" id="langBtn" type="button" aria-label="Language" hidden></button>
+    </div>
+  </header>
+
+  <main id="app"><div class="spinner"></div></main>
+
+  <script type="module" src="/js/book.js"></script>
+</body>
+</html>

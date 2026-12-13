@@ -92,20 +92,38 @@ const WORDS = {
   el: { table: 'Τραπέζι', room: 'Δωμάτιο', sunbed: 'Ξαπλώστρα', takeaway: 'Παραλαβή', call: 'Κλήση', callBody: 'Ο πελάτης ζητά σερβιτόρο',
     bill: 'Λογαριασμός', billBody: 'Ο πελάτης ζητά τον λογαριασμό', card: 'Θα πληρώσει με κάρτα', cash: 'Θα πληρώσει με μετρητά',
     order: 'Νέα παραγγελία', approve: 'περιμένει έγκριση', ready: 'Έτοιμη για σερβίρισμα', pickupReady: 'Έτοιμη για παραλαβή', locale: 'el-GR',
-    welcome: 'Οι ειδοποιήσεις είναι ενεργές σε αυτό το κινητό' },
+    welcome: 'Οι ειδοποιήσεις είναι ενεργές σε αυτό το κινητό',
+    booking: 'Νέα κράτηση', request: 'Αίτημα κράτησης', bookingCancel: 'Ακύρωση κράτησης', confirm: 'περιμένει επιβεβαίωση',
+    people: (n) => `${n} ${n === 1 ? 'άτομο' : 'άτομα'}`, pickup: 'Νέα παραγγελία για παραλαβή', review: 'Νέα αξιολόγηση' },
   en: { table: 'Table', room: 'Room', sunbed: 'Sunbed', takeaway: 'Pick-up', call: 'Call', callBody: 'The guest is asking for a server',
     bill: 'Check', billBody: 'The guest is asking for the check', card: 'Paying by card', cash: 'Paying cash',
     order: 'New order', approve: 'waiting for approval', ready: 'Ready to serve', pickupReady: 'Ready for pick-up', locale: 'en-US',
-    welcome: 'Notifications are on for this phone' },
+    welcome: 'Notifications are on for this phone',
+    booking: 'New reservation', request: 'Reservation request', bookingCancel: 'Reservation cancelled', confirm: 'waiting for confirmation',
+    people: (n) => `${n} ${n === 1 ? 'guest' : 'guests'}`, pickup: 'New pick-up order', review: 'New rating' },
 };
 
-/** The notification for a staff event (a new call, an order to approve, an order ready), or null for other events. */
+/** The notification for a staff event (a call, an order to approve or ready, a new pick-up order, a reservation, a rating), or null. */
 export function staffMessage(venue, event, data) {
   const w = WORDS[venue.market === 'us' ? 'en' : 'el'];
   const lang = venue.market === 'us' ? 'en' : 'el';
   const spot = data.tableKind === 'takeaway' ? `${w.takeaway}${data.customer?.name ? ` · ${data.customer.name}` : ''}`
     : `${w[data.tableKind] || w.table} ${data.tableLabel}`;
   if (event === 'welcome') return { title: data.restaurant || 'Kalimenu', body: w.welcome, tag: 'welcome' };
+  if (event === 'reservation' || event === 'reservation-cancel') {
+    const day = new Date(`${data.day}T12:00:00Z`).toLocaleDateString(w.locale, { timeZone: 'UTC', weekday: 'short', day: 'numeric', month: 'short' });
+    const [h, m] = String(data.time).split(':').map(Number);
+    const time = venue.market === 'us' ? `${h % 12 || 12}:${String(m).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}` : data.time;
+    const title = event === 'reservation-cancel' ? w.bookingCancel : data.status === 'pending' ? w.request : w.booking;
+    const body = [`${day} · ${time}`, w.people(data.party), data.name, data.status === 'pending' && event === 'reservation' ? w.confirm : '']
+      .filter(Boolean).join(' · ');
+    return { title: `${title} · ${w.people(data.party)}`, body, tag: `booking-${data.id}-${event}` };
+  }
+  if (event === 'feedback') {
+    const stars = '★'.repeat(Math.max(1, Math.min(5, data.rating || 0))) + '☆'.repeat(5 - Math.max(1, Math.min(5, data.rating || 0)));
+    const body = [data.comment, data.tableLabel && data.tableLabel !== 'QR' ? `${w.table} ${data.tableLabel}` : ''].filter(Boolean).join(' · ');
+    return { title: `${w.review} · ${stars}`, body: body.length > 140 ? `${body.slice(0, 137)}…` : body || stars, tag: `review-${data.id}` };
+  }
   if (event === 'call') {
     const bill = data.type === 'bill';
     return { title: `${bill ? w.bill : w.call} · ${spot}`, body: bill ? w[data.paymentMethod] || w.billBody : w.callBody, tag: `call-${data.id}` };
@@ -115,6 +133,10 @@ export function staffMessage(venue, event, data) {
   if (event === 'pending') {
     const total = new Intl.NumberFormat(w.locale, { style: 'currency', currency: venue.currency || 'EUR' }).format((data.total || 0) / 100);
     return { title: `${w.order} · ${spot}`, body: `${short} · ${total} · ${w.approve}`, tag: `order-${data.id}` };
+  }
+  if (event === 'takeaway') {
+    const total = new Intl.NumberFormat(w.locale, { style: 'currency', currency: venue.currency || 'EUR' }).format((data.total || 0) / 100);
+    return { title: `${w.pickup}${data.customer?.name ? ` · ${data.customer.name}` : ''}`, body: `${short} · ${total}`, tag: `order-${data.id}` };
   }
   if (event === 'ready') {
     return { title: `${data.tableKind === 'takeaway' ? w.pickupReady : w.ready} · ${spot}`, body: short, tag: `order-${data.id}` };

@@ -2,6 +2,7 @@ import { $, $$, esc, api, toast, sheet, beep, timeAgo, euro, L10N, hm } from './
 import { icon } from './icons.js';
 import { requireLogin, topBar, liveStaff, LANG_CODES, itemName, optionNames, spotName, KIND } from './staff.js';
 import { pushState, enablePush, renewPush, disablePush } from './push.js';
+import { en } from './lang.js';
 
 const me = await requireLogin(['waiter']);
 if (me) start();
@@ -18,10 +19,49 @@ const ERRORS = {
 };
 const errText = (e) => ERRORS[e.message] || e.message;
 
+// Reservations. Days and times are the venue's own ('YYYY-MM-DD', 'HH:MM'): never read through new Date('YYYY-MM-DD'),
+// which is UTC and a day early in the Americas.
+const RES_DONE = { confirmed: 'Η κράτηση επιβεβαιώθηκε', no_show: 'Σημειώθηκε ότι δεν ήρθαν', declined: 'Η κράτηση απορρίφθηκε' };
+const people = (n) => `${n} ${n === 1 ? 'άτομο' : 'άτομα'}`;
+const toMin = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+const addDay = (day, n) => {
+  const [y, m, d] = day.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10);
+};
+// '20:30' in Greece, '8:30 PM' in the United States.
+const timeText = (t) => (L10N.market === 'us' ? new Date(`2000-01-01T${t}:00`).toLocaleTimeString(L10N.locale, { ...hm(), hour: 'numeric' }) : t);
+const timeHtml = (t) => {
+  const [, n, ap] = timeText(t).match(/^(\S+)\s*(.*)$/) || [0, t, ''];
+  return `<span class="wr-clock">${esc(n)}${ap ? `<small>${esc(ap)}</small>` : ''}</span>`;
+};
+const dayText = (day, today) => (day === today ? 'Σήμερα' : day === addDay(today, 1) ? 'Αύριο'
+  : new Date(`${day}T12:00:00Z`).toLocaleDateString(L10N.locale, { timeZone: 'UTC', weekday: 'short', day: 'numeric', month: 'short' }));
+const span = (m) => (m < 60 ? `${m}′` : `${Math.floor(m / 60)}ω ${m % 60}′`);
+const telOf = (phone) => phone.replace(/[^\d+]/g, '');
+// The clock of this phone, which is in the venue. A phone set to another day (another time zone) shows no countdown.
+const clock = () => {
+  const d = new Date();
+  return { day: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`, min: d.getHours() * 60 + d.getMinutes() };
+};
+/** How soon a booking of today arrives: [class, text] within the next hour or once it is late, else null. */
+function arrival(r, today) {
+  const now = clock();
+  if (r.day !== today || now.day !== today) return null;
+  const d = toMin(r.time) - now.min;
+  if (d > 60) return null;
+  if (d > 0) return ['soon', `σε ${span(d)}`];
+  if (d > -5) return ['now', 'τώρα'];
+  return ['late', `καθυστέρηση ${span(-d)}`];
+}
+
 function start() {
   const bar = topBar(me, 'waiter', 'Σερβιτόρος');
   let data = null;
   let known = null;
+  // Reservation requests already seen (filled on the first load, so only new ones sound), and whether the list of
+  // bookings that arrived or did not come is unfolded (kept across the redraws).
+  let knownRes = null;
+  let doneOpen = false;
   // A waiter with zones sees only their own tables by default; "all" shows the whole venue.
   const myZones = me.member?.zones || [];
   let onlyMine = myZones.length > 0;
@@ -42,12 +82,24 @@ function start() {
       ...data.calls.map((c) => `c${c.id}${c.paymentMethod}`),
       ...data.orders.filter((o) => o.status === 'pending' || o.status === 'ready').map((o) => `o${o.id}${o.status}`),
     ]);
-    if (known && [...alertIds].some((id) => !known.has(id))) {
+    // New reservation requests by their id, not by the event's name: bookings taken by phone are new too, and the
+    // short delay of liveStaff can merge two events into one.
+    const requests = (data.reservations?.list || []).filter((r) => r.status === 'pending');
+    const freshRes = knownRes ? requests.filter((r) => !knownRes.has(r.id)) : [];
+    knownRes = new Set([...(knownRes || []), ...requests.map((r) => r.id)]);
+    const alerting = known && [...alertIds].some((id) => !known.has(id));
+    if (alerting || freshRes.length) {
       if (bar.soundEnabled()) beep(3);
       navigator.vibrate?.([200, 100, 200]);
+    }
+    if (alerting) {
       if (evt === 'call:new') toast('Νέα κλήση πελάτη', 'err');
       if (evt === 'order:new') toast('Νέα παραγγελία', 'ok');
     }
+    if (freshRes.length === 1) {
+      const r = freshRes[0];
+      toast(`Νέα κράτηση · ${dayText(r.day, data.reservations.today)} ${timeText(r.time)} · ${people(r.party)}`, 'ok');
+    } else if (freshRes.length) toast(`Νέες κρατήσεις · ${freshRes.length}`, 'ok');
     if (evt === 'table:paid') toast('Ένας λογαριασμός εξοφλήθηκε online', 'ok');
     known = alertIds;
     render();
@@ -57,6 +109,218 @@ function start() {
     try { await fn(); if (okMsg) toast(okMsg, 'ok'); await load(); return true; } catch (e) { toast(errText(e), 'err'); return false; }
   };
   const setStatus = (id, status) => act(() => api(`/api/staff/orders/${id}/status`, { method: 'POST', body: { status } }));
+  const setRes = (id, body, okMsg) => act(() => api(`/api/staff/reservations/${id}`, { method: 'PUT', body }), okMsg);
+
+  // ---------------------------------------------------------------------------
+  // Reservations (data.reservations is null when the venue does not take them): the requests waiting for an answer,
+  // today's bookings in order of arrival, and who arrived or did not come.
+  // ---------------------------------------------------------------------------
+  function bookings() {
+    const res = data.reservations;
+    if (!res) return null;
+    // Hosting is the whole venue's job: only a booking already given a spot outside the waiter's zones is left out.
+    const zoneOf = new Map(data.tables.map((t) => [t.id, t.zone]));
+    const list = res.list.filter((r) => !r.tableId || inZone(zoneOf.get(r.tableId)));
+    const today = list.filter((r) => r.day === res.today);
+    // The next booking of each spot today, for its tile (not yet arrived).
+    const held = new Map();
+    for (const r of res.list) if (r.day === res.today && r.status === 'confirmed' && r.tableId && !held.has(r.tableId)) held.set(r.tableId, r);
+    return {
+      today: res.today, held,
+      requests: list.filter((r) => r.status === 'pending'),
+      upcoming: today.filter((r) => r.status === 'confirmed'),
+      done: today.filter((r) => r.status === 'arrived' || r.status === 'no_show'),
+    };
+  }
+
+  const partyPill = (n) => `<span class="wr-party">${icon('users', 13)}${n}<span class="ar-sr"> ${n === 1 ? 'άτομο' : 'άτομα'}</span></span>`;
+  const telLink = (r) => (r.phone ? `<a href="tel:${esc(telOf(r.phone))}">${icon('phone', 13)}${esc(r.phone)}</a>` : '');
+
+  // A guest's request: the same amber card as an order waiting for approval.
+  const requestCard = (r, today) => `<article class="panel warn wr-req">
+    <div class="panel-head"><span class="tbl"><span class="wr-day ${r.day === today ? 'today' : ''}">${esc(dayText(r.day, today))}</span>${timeHtml(r.time)}</span>
+      <span class="meta wr-ago" title="Στάλθηκε">${icon('clock', 12)}${timeAgo(r.createdAt)}</span></div>
+    <div class="wr-who"><b>${esc(r.name)}</b></div>
+    <div class="wr-facts"><span>${icon('users', 13)}${people(r.party)}</span>${telLink(r)}</div>
+    ${r.note ? `<div class="onote">${esc(r.note)}</div>` : ''}
+    <div class="row">
+      <button class="btn danger sm" data-rdecline="${r.id}">Απόρριψη</button>
+      <button class="btn success sm" data-rs="confirmed" data-rid="${r.id}">${icon('check', 15)} Επιβεβαίωση</button>
+    </div></article>`;
+
+  // A confirmed booking of today: the time first, a countdown within the hour, and what to do when they come.
+  const upcomingRow = (r, today) => {
+    const soon = arrival(r, today);
+    return `<div class="wr-row ${soon ? soon[0] : ''}">
+      <div class="wr-time">${timeHtml(r.time)}${partyPill(r.party)}</div>
+      <div class="wr-main">
+        <div class="wr-name"><b>${esc(r.name)}</b>${soon ? `<span class="wr-hint ${soon[0]}">${soon[1]}</span>` : ''}</div>
+        <div class="wr-facts">${r.tableId ? `<span class="wr-spot">${icon('utensils', 13)}${esc(spotName(r.tableKind, r.tableLabel))}</span>` : ''}${telLink(r)}</div>
+        ${r.note ? `<p class="wr-note">${esc(r.note)}</p>` : ''}
+        <div class="wr-acts">
+          <button class="btn secondary sm" data-rs="no_show" data-rid="${r.id}">Δεν ήρθαν</button>
+          <button class="btn success sm" data-seat="${r.id}">${icon('check', 15)} Ήρθαν</button>
+        </div>
+      </div></div>`;
+  };
+
+  // Arrived or did not come: folded at the end, dimmed, with an undo.
+  const doneRow = (r) => `<div class="wr-row off">
+    <div class="wr-time">${timeHtml(r.time)}</div>
+    <div class="wr-main">
+      <div class="wr-name"><b>${esc(r.name)}</b></div>
+      <div class="wr-facts"><span class="wr-st ${r.status === 'arrived' ? 'ok' : 'no'}">${icon(r.status === 'arrived' ? 'check' : 'x', 13)}${r.status === 'arrived' ? 'Ήρθαν' : 'Δεν ήρθαν'}</span>
+        ${r.status === 'arrived' && r.tableId ? `<span>${esc(spotName(r.tableKind, r.tableLabel))}</span>` : ''}<span>${people(r.party)}</span></div>
+    </div>
+    <button class="mini wr-undo" data-rs="confirmed" data-rid="${r.id}" data-undo title="Αναίρεση" aria-label="Αναίρεση · ${esc(r.name)}">${icon('undo', 16)}</button></div>`;
+
+  function reservationsSection(b) {
+    const arrivedN = b.done.filter((r) => r.status === 'arrived').length;
+    const noShowN = b.done.length - arrivedN;
+    const guests = b.upcoming.reduce((n, r) => n + r.party, 0);
+    const n = b.requests.length + b.upcoming.length;
+    return `<h2 class="mt" id="s-res">Κρατήσεις <span class="n">${n}</span>
+        <button class="btn secondary sm push" id="newRes">${icon('plus', 15)} Νέα κράτηση</button></h2>
+      ${b.requests.length ? `<div class="wr-sub">Περιμένουν απάντηση <b>${b.requests.length}</b></div>${b.requests.map((r) => requestCard(r, b.today)).join('')}` : ''}
+      ${b.upcoming.length || b.done.length ? `<div class="wr-list">
+        <div class="wr-list-h"><b>Σήμερα</b>${b.upcoming.length ? `<span>${b.upcoming.length} ${b.upcoming.length === 1 ? 'κράτηση' : 'κρατήσεις'} · ${people(guests)}</span>` : ''}</div>
+        ${b.upcoming.length ? b.upcoming.map((r) => upcomingRow(r, b.today)).join('') : '<div class="wr-empty">Καμία άλλη κράτηση για σήμερα</div>'}
+        ${b.done.length ? `<details class="wr-done" id="resDone" ${doneOpen ? 'open' : ''}><summary>${icon('chevron', 15)}
+          ${[arrivedN ? `Ήρθαν ${arrivedN}` : '', noShowN ? `Δεν ήρθαν ${noShowN}` : ''].filter(Boolean).join(' · ')}</summary>
+          ${b.done.map(doneRow).join('')}</details>` : ''}
+      </div>` : b.requests.length ? '' : '<div class="nothing">Καμία κράτηση για σήμερα</div>'}`;
+  }
+
+  // The small tag of a spot that is booked for later today.
+  const heldTag = (r, today) => {
+    const soon = arrival(r, today);
+    return `<span class="tres ${soon ? soon[0] : ''}" title="${esc(`Κράτηση ${timeText(r.time)} · ${r.name} · ${people(r.party)}`)}">${icon('calendar', 12)}<span class="ar-sr">Κράτηση </span>${esc(timeText(r.time))}</span>`;
+  };
+
+  // They arrived: the spot they sit at (the booked one is marked), or none.
+  function seatSheet(r) {
+    const spots = data.tables.filter((t) => t.active);
+    const held = bookings()?.held || new Map();
+    const booked = spots.find((x) => x.id === r.tableId);
+    const { el, close } = sheet(`
+      <div class="sheet-head"><h2>Ήρθαν</h2><button class="icon-btn" data-close aria-label="Κλείσιμο">${icon('x', 18)}</button></div>
+      <p class="ar-sheet-sub"><b>${esc(r.name)}</b> · ${esc(timeText(r.time))} · ${people(r.party)}</p>
+      ${r.note ? `<p class="wr-note wr-seat-note">${esc(r.note)}</p>` : ''}
+      ${booked ? `<button class="btn success block wr-seat-booked" data-to="${booked.id}">${icon('check', 17)} Στην κρατημένη θέση · ${esc(spotName(booked.kind, booked.label))}</button>
+        <p class="wr-pick-hint">Ή πατήστε άλλη θέση:</p>` : '<p class="wr-pick-hint">Πατήστε τη θέση όπου κάθονται:</p>'}
+      <div class="tables">${spots.map((x) => {
+        const other = held.get(x.id);
+        const mine = x.id === r.tableId;
+        return `<button class="tcard ${x.orders ? 'busy' : ''} ${mine ? 'mine' : ''}" data-to="${x.id}">
+          <span class="tkind">${esc((KIND[x.kind] || KIND.table).one)}</span><b>${esc(x.label)}</b>
+          <div class="small ${x.orders || mine ? '' : 'muted'}">${mine ? 'Κρατημένη' : x.orders ? euro(x.total) : 'Ελεύθερο'}</div>
+          ${other && !mine ? heldTag(other, data.reservations.today) : ''}</button>`;
+      }).join('')}</div>
+      <div class="wr-seat-foot"><button class="btn secondary block" id="noSpot">Χωρίς θέση</button></div>`);
+    el.classList.add('wide');
+    const seat = async (b, tableId) => {
+      const to = spots.find((x) => x.id === tableId);
+      b.disabled = true;
+      if (await setRes(r.id, { status: 'arrived', tableId }, to ? `Κάθισαν: ${spotName(to.kind, to.label)}` : 'Σημειώθηκε ότι ήρθαν')) close();
+      else b.disabled = false;
+    };
+    $$('[data-to]', el).forEach((b) => b.onclick = () => seat(b, Number(b.dataset.to)));
+    $('#noSpot', el).onclick = (e) => seat(e.currentTarget, null);
+  }
+
+  // Declining a request, with an optional word for the guest (their booking page and e-mail show it).
+  function declineSheet(r) {
+    const { el, close } = sheet(`
+      <div class="sheet-head"><h2>Απόρριψη κράτησης</h2><button class="icon-btn" data-close aria-label="Κλείσιμο">${icon('x', 18)}</button></div>
+      <p class="ar-sheet-sub"><b>${esc(r.name)}</b> · ${esc(dayText(r.day, data.reservations?.today || r.day))} ${esc(timeText(r.time))} · ${people(r.party)}</p>
+      <label class="field"><span>Μήνυμα προς τον πελάτη (προαιρετικό)</span>
+        <textarea class="input" id="dReply" rows="2" maxlength="300" placeholder="${esc(en('Π.χ. Είμαστε γεμάτοι εκείνη την ώρα, αλλά έχουμε τραπέζι λίγο αργότερα.'))}"></textarea></label>
+      <p class="muted small">Ο πελάτης το βλέπει στη σελίδα της κράτησής του και στο e-mail, αν το έδωσε.</p>
+      <div class="row"><button class="btn secondary" data-close>Πίσω</button><button class="btn danger" id="dGo">Απόρριψη</button></div>`);
+    $('#dGo', el).onclick = async (e) => {
+      e.target.disabled = true;
+      if (await setRes(r.id, { status: 'declined', reply: $('#dReply', el).value.trim() }, RES_DONE.declined)) close();
+      else e.target.disabled = false;
+    };
+  }
+
+  // A booking taken by phone or at the door: confirmed at once (the staff decide, whatever the hours or places left).
+  function newBooking() {
+    const today = data.reservations?.today || clock().day;
+    const spots = data.tables.filter((t) => t.active);
+    const { el, close } = sheet(`
+      <div class="sheet-head"><h2>Νέα κράτηση</h2><button class="icon-btn" data-close aria-label="Κλείσιμο">${icon('x', 18)}</button></div>
+      <p class="ar-sheet-sub">Από το τηλέφωνο ή από κοντά: επιβεβαιώνεται αμέσως.</p>
+      <div class="ar-pair">
+        <label class="field"><span>Ημέρα</span><input class="input" type="date" id="nDay" value="${today}" min="${today}" required></label>
+        <label class="field"><span>Ώρα</span><input class="input" type="time" id="nTime" required></label>
+      </div>
+      <div class="ar-tchips" id="nTimes" role="group" aria-label="Ώρες κρατήσεων"></div>
+      <div class="ar-pair">
+        <div class="field"><span class="lbl" id="nPartyL">Άτομα</span>
+          <div class="ar-step"><button type="button" class="icon-btn" data-step="-1" aria-label="Λιγότερα άτομα">${icon('minus', 16)}</button>
+            <input class="input" type="number" id="nParty" min="1" max="200" inputmode="numeric" value="2" aria-labelledby="nPartyL">
+            <button type="button" class="icon-btn" data-step="1" aria-label="Περισσότερα άτομα">${icon('plus', 16)}</button></div></div>
+        <label class="field"><span>Θέση</span><select class="input" id="nTable"><option value="">Χωρίς θέση</option>
+          ${spots.map((t) => `<option value="${t.id}">${esc(spotName(t.kind, t.label))}${t.zone ? ` · ${esc(t.zone)}` : ''}</option>`).join('')}</select></label>
+      </div>
+      <div class="two">
+        <label class="field"><span>Όνομα</span><input class="input" id="nName" maxlength="60" autocomplete="off"></label>
+        <label class="field"><span>Τηλέφωνο</span><input class="input" id="nPhone" type="tel" maxlength="30" autocomplete="off"></label>
+      </div>
+      <label class="field"><span>Σημείωση</span><input class="input" id="nNote" maxlength="300" autocomplete="off" placeholder="Π.χ. γενέθλια, καρεκλάκι για μωρό, τραπέζι έξω"></label>
+      <button class="btn block" id="nSave">${icon('check', 17)} Καταχώριση κράτησης</button>`);
+    el.classList.add('ar-sheet', 'wr-sheet');
+
+    // The arrival times of the chosen day by the venue's rules (today: from now on); times already full are dashed.
+    const drawTimes = async () => {
+      const box = $('#nTimes', el);
+      const day = $('#nDay', el).value;
+      if (!day) { box.innerHTML = ''; return; }
+      const d = await api(`/api/staff/reservations?from=${day}`).catch(() => null);
+      if (!d || $('#nDay', el)?.value !== day) return;
+      const party = Number($('#nParty', el).value) || 1;
+      const held = {};
+      for (const x of d.list) if (['pending', 'confirmed', 'arrived'].includes(x.status)) held[x.time] = (held[x.time] || 0) + x.party;
+      const now = clock();
+      const times = d.times.filter((t) => day !== now.day || toMin(t) >= now.min - 15);
+      box.innerHTML = times.map((t) => {
+        const full = d.capacity && (held[t] || 0) + party > d.capacity;
+        return `<button type="button" class="chip ${$('#nTime', el).value === t ? 'active' : ''} ${full ? 'full' : ''}" data-t="${t}"
+          ${full ? 'title="Πλήρες"' : ''}>${esc(timeText(t))}</button>`;
+      }).join('');
+      $$('[data-t]', box).forEach((b) => b.onclick = () => {
+        $('#nTime', el).value = b.dataset.t;
+        $$('[data-t]', box).forEach((x) => x.classList.toggle('active', x === b));
+      });
+      const on = $('.active', box);
+      if (on) box.scrollLeft = on.offsetLeft - (box.clientWidth - on.offsetWidth) / 2;
+    };
+    $('#nDay', el).onchange = drawTimes;
+    $('#nTime', el).oninput = () => $$('#nTimes [data-t]', el).forEach((x) => x.classList.toggle('active', x.dataset.t === $('#nTime', el).value));
+    $$('[data-step]', el).forEach((b) => b.onclick = () => {
+      const inp = $('#nParty', el);
+      inp.value = Math.min(200, Math.max(1, (Number(inp.value) || 0) + Number(b.dataset.step)));
+      drawTimes();
+    });
+    $('#nParty', el).onchange = drawTimes;
+    drawTimes();
+
+    $('#nSave', el).onclick = async (e) => {
+      const body = {
+        day: $('#nDay', el).value, time: $('#nTime', el).value, party: Number($('#nParty', el).value), name: $('#nName', el).value.trim(),
+        phone: $('#nPhone', el).value.trim(), note: $('#nNote', el).value.trim(), tableId: Number($('#nTable', el).value) || null,
+      };
+      if (!body.day) return toast('Μη έγκυρη ημερομηνία', 'err');
+      if (!body.time) { $('#nTime', el).focus(); return toast('Μη έγκυρη ώρα', 'err'); }
+      if (!(body.party >= 1)) return toast('Μη έγκυρος αριθμός ατόμων', 'err');
+      if (body.name.length < 2) { $('#nName', el).focus(); return toast('Γράψτε το όνομα της κράτησης', 'err'); }
+      e.target.disabled = true;
+      const ok = await act(() => api('/api/staff/reservations', { method: 'POST', body }),
+        body.day === today ? 'Η κράτηση καταχωρίστηκε' : `Η κράτηση καταχωρίστηκε · ${dayText(body.day, today)}`);
+      if (ok) close(); else e.target.disabled = false;
+    };
+  }
 
   function orderPanel(o, buttons, { fix = false } = {}) {
     const cls = o.status === 'pending' ? 'warn' : o.status === 'ready' ? 'good' : '';
@@ -103,11 +367,13 @@ function start() {
     const ready = orders.filter((o) => o.status === 'ready');
     const inKitchen = orders.filter((o) => o.status === 'accepted' || o.status === 'preparing');
     const waitingAt = new Set(pending.map((o) => o.tableId));
+    const book = bookings();
     const jump = (id, label, n, hot) => `<a href="#${id}" class="chip ${hot && n ? 'hot' : ''}">${label}${n != null ? ` <b>${n}</b>` : ''}</a>`;
 
     $('#app').innerHTML = `
       <nav class="jump">${jump('s-calls', 'Κλήσεις', calls.length, true)}${data.requireApproval ? jump('s-pending', 'Έγκριση', pending.length, true) : ''}
-        ${jump('s-ready', 'Έτοιμα', ready.length, true)}${jump('s-kitchen', 'Κουζίνα', inKitchen.length)}${jump('s-tables', 'Θέσεις')}</nav>
+        ${jump('s-ready', 'Έτοιμα', ready.length, true)}${jump('s-kitchen', 'Κουζίνα', inKitchen.length)}
+        ${book ? jump('s-res', 'Κρατήσεις', book.requests.length + book.upcoming.length, book.requests.length > 0) : ''}${jump('s-tables', 'Θέσεις')}</nav>
       <div class="grid">
         <section class="col">
           <h2 id="s-calls">Κλήσεις <span class="n">${calls.length}</span></h2>
@@ -137,6 +403,7 @@ function start() {
             : '<div class="nothing">Τίποτα έτοιμο ακόμη</div>'}
           <h2 class="mt" id="s-kitchen">Στην κουζίνα <span class="n">${inKitchen.length}</span></h2>
           ${inKitchen.length ? inKitchen.map((o) => orderPanel(o)).join('') : '<div class="nothing">Καμία παραγγελία στην κουζίνα</div>'}
+          ${book ? reservationsSection(book) : ''}
         </section>
 
         <section class="col">
@@ -148,6 +415,7 @@ function start() {
               ${t.orders ? `<div class="small">${t.total || !waitingAt.has(t.id) ? euro(t.total) : 'Προς έγκριση'}</div>` : '<div class="small muted">Ελεύθερο</div>'}
               ${t.total && t.paid >= t.total ? '<span class="badge green">Εξοφλήθηκε</span>' : ''}
               ${t.calls.length ? `<span class="tcalls">${t.calls.map((c) => icon(c === 'bill' ? 'receipt' : 'bell', 14)).join('')}</span>` : ''}
+              ${book?.held.has(t.id) ? heldTag(book.held.get(t.id), book.today) : ''}
             </button>`).join('')}
           </div>
           <p class="muted small">Πατήστε μια θέση για νέα παραγγελία, λογαριασμό ή μεταφορά.</p>
@@ -160,6 +428,17 @@ function start() {
     $$('[data-status]').forEach((b) => b.onclick = () => setStatus(b.dataset.id, b.dataset.status));
     $$('[data-table]').forEach((b) => b.onclick = () => openTable(Number(b.dataset.table)));
     $('#soldOut').onclick = openSoldOut;
+    if (!book) return;
+    const resById = (id) => data.reservations.list.find((r) => r.id === Number(id));
+    $$('#app [data-rs]').forEach((b) => b.onclick = () => {
+      b.disabled = true;
+      setRes(b.dataset.rid, { status: b.dataset.rs }, b.dataset.undo !== undefined ? 'Αναιρέθηκε' : RES_DONE[b.dataset.rs])
+        .then((ok) => { if (!ok) b.disabled = false; });
+    });
+    $$('#app [data-rdecline]').forEach((b) => b.onclick = () => { const r = resById(b.dataset.rdecline); if (r) declineSheet(r); });
+    $$('#app [data-seat]').forEach((b) => b.onclick = () => { const r = resById(b.dataset.seat); if (r) seatSheet(r); });
+    $('#newRes').onclick = newBooking;
+    $('#resDone')?.addEventListener('toggle', (e) => { doneOpen = e.target.open; });
   }
 
   function openTable(id) {
@@ -168,8 +447,22 @@ function start() {
     const orders = data.orders.filter((o) => o.tableId === id);
     const billable = orders.filter((o) => o.status !== 'rejected' && o.status !== 'pending');
     const billCall = data.calls.find((c) => c.tableId === id && c.type === 'bill');
+    // Bookings of today for this spot that have not arrived yet.
+    const today = data.reservations?.today;
+    const booked = (data.reservations?.list || []).filter((r) => r.tableId === id && r.day === today && r.status === 'confirmed');
     const { el, close } = sheet(`
       <div class="sheet-head"><h2>${esc(spotName(t.kind, t.label))}</h2><button class="icon-btn" data-close>${icon('x', 18)}</button></div>
+      ${booked.map((r) => {
+        const soon = arrival(r, today);
+        return `<div class="wr-tbook ${soon ? soon[0] : ''}">
+          <span class="wr-tbook-ic">${icon('calendar', 18)}</span>
+          <div class="grow">
+            <div class="wr-name"><b>Κράτηση ${esc(timeText(r.time))} · ${esc(r.name)}</b>${soon ? `<span class="wr-hint ${soon[0]}">${soon[1]}</span>` : ''}</div>
+            <div class="wr-facts"><span>${icon('users', 13)}${people(r.party)}</span>${telLink(r)}</div>
+            ${r.note ? `<p class="wr-note">${esc(r.note)}</p>` : ''}
+          </div>
+          <button class="btn success sm" data-tarrive="${r.id}">${icon('check', 15)} Ήρθαν</button></div>`;
+      }).join('')}
       <div class="row" style="margin:0 0 .9rem">
         <button class="btn" id="newOrder">${icon('plus', 16)} Νέα παραγγελία</button>
         ${orders.length ? `<button class="btn secondary" id="moveT">Μεταφορά σε άλλη θέση</button>` : ''}
@@ -194,6 +487,12 @@ function start() {
         </div>` : ''}
     `);
     const reopen = () => { close(); openTable(id); };
+    // They arrived at their booked spot: the sheet stays open for their first order.
+    $$('[data-tarrive]', el).forEach((b) => b.onclick = async () => {
+      b.disabled = true;
+      if (await setRes(b.dataset.tarrive, { status: 'arrived', tableId: id }, `Κάθισαν: ${spotName(t.kind, t.label)}`)) reopen();
+      else b.disabled = false;
+    });
     $('#newOrder', el).onclick = () => { close(); takeOrder(t); };
     $('#moveT', el)?.addEventListener('click', () => { close(); moveTable(t); });
     $$('[data-fix]', el).forEach((b) => b.onclick = () => fixOrder(Number(b.dataset.fix), reopen));
