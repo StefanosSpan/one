@@ -178,13 +178,14 @@ test('a guest books a table: checked, held, and followed with its own link', asy
     const r = await book(body);
     assert.equal(r.data?.error, error, JSON.stringify(body));
   }
-  const r = await book({ party: 5, email: 'maria@example.com', note: 'Παιδικό καρεκλάκι' });
+  const r = await book({ party: 5, email: 'maria@example.com', note: 'Παιδικό καρεκλάκι', guestId: 'phone-of-maria' });
   assert.equal(r.status, 201, JSON.stringify(r.data));
   assert.equal(r.data.status, 'pending');
   assert.match(r.data.url, /^\/b\/[\w-]{16}$/);
   maria = r.data;
-  // The same phone cannot hold two tables the same day; the places left are taken into account.
-  assert.equal((await book({ time: '21:00', phone: '691 234 5678' })).data.error, 'already_booked');
+  // The same device cannot hold two tables the same day (checked by device, so the form never tells who is booked);
+  // the places left are taken into account.
+  assert.equal((await book({ time: '21:00', guestId: 'phone-of-maria' })).data.error, 'already_booked');
   assert.equal((await book({ party: 4, phone: '6900000001' })).data.error, 'time_full');
   const times = (await call(`/api/public/menu/demo/booking/times?day=${day}&party=4`)).data.times;
   assert.deepEqual(times.find((t) => t.time === '20:00'), { time: '20:00', open: false });
@@ -211,7 +212,9 @@ test('the staff see the requests, answer them, and take bookings by phone; the k
   assert.equal(list.list.filter((x) => x.status === 'pending').length, 2);
   assert.equal(list.pending, 4); // with the demo's own two requests
   const r = list.list.find((x) => x.code === maria.code);
-  assert.equal(r.phone, '6912345678');
+  // The demo's PINs are public: it keeps only the last digits of a visitor's phone, and no e-mail.
+  assert.equal(r.phone, '000 0000 678');
+  assert.equal(r.email, '');
   assert.equal(r.note, 'Παιδικό καρεκλάκι');
   // The waiter screen lists the requests still waiting for an answer; the kitchen screen gets no reservations.
   const overview = (await call('/api/staff/overview', { as: 'waiter' })).data.reservations;
@@ -242,7 +245,7 @@ test('the guest cancels; a declined booking cannot be cancelled again', async ()
   // The places are free again.
   assert.equal((await book({ party: 5, phone: '6900000002', time: '20:00' })).data.error, 'time_full'); // 3 + 4 by phone hold 7 of 8
   assert.equal((await book({ party: 1, phone: '6900000002', time: '20:00' })).status, 201);
-  const other = (await call(`/api/staff/reservations?from=${day}`, { as: 'waiter' })).data.list.find((x) => x.phone === '6900000001');
+  const other = (await call(`/api/staff/reservations?from=${day}`, { as: 'waiter' })).data.list.find((x) => x.phone === '000 0000 001');
   await call(`/api/staff/reservations/${other.id}`, { method: 'PUT', as: 'waiter', body: { status: 'declined', reply: 'Είμαστε γεμάτοι' } });
   const seen = (await call(`/api/public/booking/${other.code}`)).data;
   assert.deepEqual([seen.status, seen.reply, seen.canCancel], ['declined', 'Είμαστε γεμάτοι', false]);
@@ -267,6 +270,9 @@ test('the admin app chooses what it is notified about; the waiter\'s phone gets 
   await call('/api/staff/push', { method: 'POST', as: 'admin', body: { endpoint: `${pushBase}/admin`, keys } });
   assert.deepEqual((await call(`/api/staff/push?endpoint=${encodeURIComponent(`${pushBase}/admin`)}`, { as: 'admin' })).data.topics, ['reservations']);
   await call('/api/staff/push', { method: 'POST', as: 'waiter', body: { endpoint: `${pushBase}/waiter`, keys } });
+  assert.equal((await call(`/api/staff/push?endpoint=${encodeURIComponent(`${pushBase}/waiter`)}`, { as: 'waiter' })).data.topics, null);
+  // A topic choice made with a PIN lasts a shift; only the owner's e-mail login keeps the phone for 30 days.
+  assert.equal(Number((await db.get('SELECT account_id FROM push_subscriptions WHERE endpoint = ?', [`${pushBase}/admin`])).account_id), 0);
 
   await call('/api/admin/settings', { method: 'PUT', as: 'admin', body: { reservations: { ...(await call('/api/admin/settings', { as: 'admin' })).data.reservations, auto: false } } });
   const r = await book({ time: '21:30', party: 2, phone: '6900000004', name: 'Νίκος' });
@@ -310,6 +316,24 @@ test('the owner stays signed in while using the admin app', async () => {
     const [, , exp] = me.setCookie.match(/staff=([^;]+)/)[1].split('.');
     assert.ok(Number(exp) - Date.now() > 29.9 * 86400_000);
   } finally { mock.timers.reset(); }
+  // A login made before logins carried the account's tag still works until it expires, but is not renewed.
+  const { getVenue } = await import('../server/db.js');
+  const [vid, role, , who] = cookie.slice('staff='.length).split('.');
+  assert.match(who, /^\d+~[0-9a-f]{12}$/);
+  const venue = await getVenue(Number(vid));
+  const legacyValue = `${vid}.${role}.${Date.now() + 86400_000}.${who.split('~')[0]}`;
+  const { createHmac } = await import('node:crypto');
+  const legacy = `staff=${legacyValue}.${createHmac('sha256', venue.settings.secret).update(legacyValue).digest('base64url')}`;
+  const old = await call('/api/staff/me', { cookie: legacy });
+  assert.deepEqual([old.status, old.setCookie], [200, null]);
+  // On a real venue the staff see the guest's phone and e-mail as given.
+  await call('/api/admin/settings', { method: 'PUT', cookie, body: { reservations: { enabled: true, hours: [{ days: [], from: '12:00', to: '23:00' }], lead: 0 } } });
+  const open = (await call(`/api/public/menu/${venue.slug}/booking`)).data;
+  const made = await call(`/api/public/menu/${venue.slug}/booking`, { method: 'POST', body: {
+    day: open.days.at(-1), time: '20:00', party: 2, name: 'Ελένη', phone: '6970000000', email: 'eleni@example.com' } });
+  assert.equal(made.status, 201, JSON.stringify(made.data));
+  const kept = (await call(`/api/staff/reservations?from=${open.days.at(-1)}`, { cookie })).data.list[0];
+  assert.deepEqual([kept.phone, kept.email], ['6970000000', 'eleni@example.com']);
 });
 
 test('old reservations are not kept after a venue is deleted', async () => {

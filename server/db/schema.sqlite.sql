@@ -243,6 +243,8 @@ CREATE TABLE IF NOT EXISTS account_venues (
 );
 
 -- Phones of the staff that get notifications when the screen is locked (Web Push, see push.js).
+-- Added by ADDED_COLUMNS: topics (the admin app's choice: reservations,orders,calls,reviews or 'none'; '' = a waiter's
+-- phone) and account_id (made with the owner's e-mail login: kept as long as that login, not a staff shift).
 CREATE TABLE IF NOT EXISTS push_subscriptions (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   venue_id   INTEGER NOT NULL REFERENCES venues(id) ON DELETE CASCADE,

@@ -38,10 +38,14 @@ const dayText = (day, today) => (day === today ? 'Σήμερα' : day === addDay
   : new Date(`${day}T12:00:00Z`).toLocaleDateString(L10N.locale, { timeZone: 'UTC', weekday: 'short', day: 'numeric', month: 'short' }));
 const span = (m) => (m < 60 ? `${m}′` : `${Math.floor(m / 60)}ω ${m % 60}′`);
 const telOf = (phone) => phone.replace(/[^\d+]/g, '');
-// The clock of this phone, which is in the venue. A phone set to another day (another time zone) shows no countdown.
+// The venue's clock: the server sends how far its time zone is ahead of UTC, so a phone or tablet set to another
+// time zone still counts down right (without it, the phone's own clock).
+let venueOffset = null;
 const clock = () => {
-  const d = new Date();
-  return { day: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`, min: d.getHours() * 60 + d.getMinutes() };
+  const d = venueOffset === null ? new Date() : new Date(Date.now() + venueOffset * 60_000);
+  const [y, m, day, h, min] = venueOffset === null ? [d.getFullYear(), d.getMonth(), d.getDate(), d.getHours(), d.getMinutes()]
+    : [d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), d.getUTCHours(), d.getUTCMinutes()];
+  return { day: `${y}-${String(m + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`, min: h * 60 + min };
 };
 /** How soon a booking of today arrives: [class, text] within the next hour or once it is late, else null. */
 function arrival(r, today) {
@@ -78,6 +82,7 @@ function start() {
 
   async function load(evt) {
     try { data = await api('/api/staff/overview'); } catch { return; }
+    venueOffset = Number.isFinite(data.reservations?.utcOffset) ? data.reservations.utcOffset : null;
     const alertIds = new Set([
       ...data.calls.map((c) => `c${c.id}${c.paymentMethod}`),
       ...data.orders.filter((o) => o.status === 'pending' || o.status === 'ready').map((o) => `o${o.id}${o.status}`),

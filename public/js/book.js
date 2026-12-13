@@ -30,6 +30,12 @@ let seenStatus = ''; // the status the guest has been told about (an update can 
 // ---------------------------------------------------------------------------
 function read(k) { try { return localStorage.getItem(k); } catch { return null; } }
 function write(k, v) { try { if (v) localStorage.setItem(k, v); else localStorage.removeItem(k); } catch { /* private mode */ } }
+// The phone's own random id, shared with the menu (loyalty): one table a day per phone.
+function guestId() {
+  let id = read('guestId');
+  if (!id) { id = crypto.randomUUID?.() || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`; write('guestId', id); }
+  return id;
+}
 function readList(k) { try { const v = JSON.parse(read(k) || '[]'); return Array.isArray(v) ? v.filter((x) => x && typeof x.code === 'string') : []; } catch { return []; } }
 
 const t = (k) => STRINGS[S.lang]?.[k] ?? STRINGS.en[k] ?? k;
@@ -515,7 +521,7 @@ async function submit(e) {
   let res;
   try {
     res = await api(`/api/public/menu/${encodeURIComponent(S.slug)}/booking`, { method: 'POST',
-      body: { day: S.day, time: S.time, party: S.party, name, phone, email, note, lang: S.lang, guestId: read('guestId') || '' } });
+      body: { day: S.day, time: S.time, party: S.party, name, phone, email, note, lang: S.lang, guestId: guestId() } });
   } catch (err) {
     S.busy = false;
     btn.disabled = false;
@@ -663,18 +669,21 @@ async function cancelBooking(e) {
   refresh();
 }
 
-// An .ics file made here for the phone's calendar: the venue's local time as it is written (floating), two hours.
+// An .ics file made here for the phone's calendar, two hours long: the moment in UTC (so a calendar in another time
+// zone shows it right), or the venue's local time as written when the server did not send the moment.
 function downloadIcs() {
   const b = S.data;
   const r = venue();
   const [y, mo, d] = b.day.split('-').map(Number);
-  const start = Date.UTC(y, mo - 1, d, ...b.time.split(':').map(Number));
+  const at = Date.parse(b.at || '');
+  const utc = Number.isFinite(at);
+  const start = utc ? at : Date.UTC(y, mo - 1, d, ...b.time.split(':').map(Number));
   const stamp = (ms, utc = false) => new Date(ms).toISOString().replace(/[-:]/g, '').slice(0, 15) + (utc ? 'Z' : '');
   const text = (s) => String(s).replace(/\\/g, '\\\\').replace(/\r?\n/g, '\\n').replace(/[,;]/g, (c) => `\\${c}`);
   const link = `${location.origin}/b/${S.code}`;
   const about = [`${t('yourBooking')}: ${b.name}, ${guests(b.party)}`, r.phone && `${t('phone')}: ${r.phone}`, link].filter(Boolean).join('\n');
   const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Kalimenu//Booking//EN', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH', 'BEGIN:VEVENT',
-    `UID:${S.code}@kalimenu`, `DTSTAMP:${stamp(Date.now(), true)}`, `DTSTART:${stamp(start)}`, `DTEND:${stamp(start + 2 * 3600_000)}`,
+    `UID:${S.code}@kalimenu`, `DTSTAMP:${stamp(Date.now(), true)}`, `DTSTART:${stamp(start, utc)}`, `DTEND:${stamp(start + 2 * 3600_000, utc)}`,
     `SUMMARY:${text(`${r.name} · ${guests(b.party)}`)}`, r.address && `LOCATION:${text(r.address)}`, `DESCRIPTION:${text(about)}`, `URL:${link}`,
     'END:VEVENT', 'END:VCALENDAR'].filter(Boolean);
   const file = new Blob([`${lines.map(fold).join('\r\n')}\r\n`], { type: 'text/calendar;charset=utf-8' });

@@ -54,7 +54,8 @@ const ADDED_COLUMNS = [['accounts', 'terms_version', "TEXT DEFAULT ''"], ['accou
   ['payments', 'fee_cents', "INTEGER DEFAULT 0"],
   ['orders', 'taken_by', "TEXT DEFAULT ''"],
   ['orders', 'voids', "TEXT DEFAULT '[]'"],
-  ['push_subscriptions', 'topics', "TEXT DEFAULT ''"]];
+  ['push_subscriptions', 'topics', "TEXT DEFAULT ''"],
+  ['push_subscriptions', 'account_id', 'INTEGER DEFAULT 0']];
 async function addColumns(api, columns) {
   for (const [table, column, ddl] of ADDED_COLUMNS) {
     if (!(await columns(table)).includes(column)) await api.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}`);

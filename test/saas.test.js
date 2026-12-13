@@ -241,6 +241,10 @@ test('the super admin manages every venue', async () => {
   assert.equal((await b('/api/account/reset', { method: 'POST', body: { token, password: 'new-password-9' } })).status, 200);
   assert.equal((await b('/api/account/reset', { method: 'POST', body: { token, password: 'new-password-9' } })).status, 400);
   assert.equal((await browser()('/api/account/login', { method: 'POST', body: { email: 'owner@example.com', password: 'new-password-9' } })).status, 200);
+  // The new password ends the logins made with the old one; the owner signs in again.
+  assert.equal((await owner('/api/staff/me')).status, 401);
+  assert.equal((await owner('/api/account/login', { method: 'POST', body: { email: 'owner@example.com', password: 'new-password-9' } })).status, 200);
+  assert.equal((await owner('/api/staff/me')).status, 200);
 
   // Open a venue's administration.
   const imp = await boss(`/api/super/venues/${kyma.id}/impersonate`, { method: 'POST' });

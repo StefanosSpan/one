@@ -12,6 +12,8 @@ export const RESERVATION_STATUSES = ['pending', 'confirmed', 'declined', 'cancel
 // Reservations that hold places at their time.
 export const HOLDING = ['pending', 'confirmed', 'arrived'];
 
+// Days ahead a guest can book at most (the staff list shows about three months of requests at a time).
+export const MAX_AHEAD = 90;
 export const RESERVATION_DEFAULTS = {
   enabled: false,
   auto: false, // confirm requests on their own while there is room; otherwise the staff confirm each one
@@ -50,7 +52,7 @@ export function reservationSettings(saved) {
     maxParty: int(s.maxParty, 1, 50, d.maxParty),
     capacity: int(s.capacity, 0, 2000, d.capacity),
     lead: int(s.lead, 0, 7 * 24 * 60, d.lead),
-    ahead: int(s.ahead, 1, 365, d.ahead),
+    ahead: int(s.ahead, 1, MAX_AHEAD, d.ahead),
     closed: [...new Set((Array.isArray(s.closed) ? s.closed : []).filter((x) => DAY.test(x) && validDay(x)))].sort().slice(-100),
     note: String(s.note ?? '').replace(/[\u0000-\u0008\u000b-\u001f]/g, ' ').trim().slice(0, 300),
   };
@@ -84,7 +86,7 @@ export function weekday(day) {
 }
 
 // Minutes the time zone is ahead of UTC at a moment.
-function offsetMinutes(tz, at) {
+export function offsetMinutes(tz, at = new Date()) {
   const p = Object.fromEntries(new Intl.DateTimeFormat('en-GB', {
     timeZone: tz, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
   }).formatToParts(at).map((x) => [x.type, x.value]));
@@ -138,7 +140,7 @@ export function availableTimes(rules, day, party, { tz = DEFAULT_TZ, date = new 
 }
 
 /** The next days a guest can pick (open by the rules), up to `count`. */
-export function openDays(rules, { tz = DEFAULT_TZ, date = new Date(), count = 60 } = {}) {
+export function openDays(rules, { tz = DEFAULT_TZ, date = new Date(), count = MAX_AHEAD + 1 } = {}) {
   const today = localDay(tz, date);
   const out = [];
   for (let i = 0; i <= rules.ahead && out.length < count; i++) {

@@ -643,7 +643,7 @@ function reservationSettingsPanel(rs, open) {
         <label class="field"><span>Ελάχιστη προειδοποίηση</span><select class="input" id="rsLead">
           ${leads.map(([v, l]) => `<option value="${v}" ${rs.lead === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
           <small class="ar-hint">Πόσο νωρίτερα πρέπει να κλείσει κανείς.</small></label>
-        <label class="field"><span>Ημέρες μπροστά</span><input class="input" type="number" id="rsAhead" min="1" max="365" value="${rs.ahead}">
+        <label class="field"><span>Ημέρες μπροστά</span><input class="input" type="number" id="rsAhead" min="1" max="90" value="${rs.ahead}">
           <small class="ar-hint">Έως πόσες ημέρες νωρίτερα δέχεστε κρατήσεις.</small></label>
       </div>
 

@@ -20,7 +20,7 @@ import { installSeo } from './seo.js';
 import { CONTENT } from './site-content.js';
 import { pushEndpointAllowed, validSubscriptionKeys, loadVapidKeys, sendPush, staffMessage } from './push.js';
 import { DEFAULT_TZ, venueClock, inWindow, cleanWindow, cleanZones, categoryVisible, happyHourActive, dishPrice } from './menu-rules.js';
-import { reservationSettings, availableTimes, openDays, dayTimes, localDay, addDays, zonedTime, validDay, validTime, validPhone, cleanEmailAddress, HOLDING,
+import { reservationSettings, availableTimes, openDays, dayTimes, localDay, addDays, zonedTime, offsetMinutes, validDay, validTime, validPhone, cleanEmailAddress, HOLDING,
   GUEST_MAIL, dayText, timeText } from './reservations.js';
 
 const PUBLIC_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'public');
@@ -185,11 +185,13 @@ function readCookie(req, name) {
   return null;
 }
 
-// `who` is the owner's account id, `s<id>` for a named staff member, or 0 for a shared role PIN.
-function setSession(req, res, venue, role, who = 0) {
+// `who` is the owner's account id, `s<id>` for a named staff member, or 0 for a shared role PIN. The owner's login also
+// carries a tag of the account's password (see ownerTag), so a new password or leaving the venue ends it everywhere.
+async function setSession(req, res, venue, role, who = 0) {
   const owner = typeof who === 'number' && who > 0;
   const hours = owner ? OWNER_SESSION_HOURS : SESSION_HOURS;
-  const value = `${venue.id}.${role}.${Date.now() + hours * 3600_000}.${who}`;
+  const tag = owner ? await ownerTag(who, venue.id) : null;
+  const value = `${venue.id}.${role}.${Date.now() + hours * 3600_000}.${tag ? `${who}~${tag}` : who}`;
   res.appendHeader('Set-Cookie', `staff=${value}.${sign(venue, value)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${hours * 3600}${req.secure ? '; Secure' : ''}`);
   // The owner signing in with e-mail and password also approves this device for the staff PINs.
   if (owner) approveDevice(req, res, venue);
@@ -217,14 +219,14 @@ function deviceApproved(req, venue) {
 // browser gets a one-time link (valid 60 seconds, signed with the venue's secret) that logs it in over there.
 const HANDOFF_SECONDS = 60;
 const usedHandoffs = new Map(); // nonce -> expiry
-function beginSession(req, res, venue, role, who, path) {
-  if (!BASE_DOMAIN || req.hostVenue?.id === venue.id) { setSession(req, res, venue, role, who); return path; }
+async function beginSession(req, res, venue, role, who, path) {
+  if (!BASE_DOMAIN || req.hostVenue?.id === venue.id) { await setSession(req, res, venue, role, who); return path; }
   const payload = Buffer.from(JSON.stringify({ v: venue.id, r: role, w: who, p: path,
     e: Date.now() + HANDOFF_SECONDS * 1000, n: randomBytes(12).toString('base64url') })).toString('base64url');
   return `${venueOrigin(venue, req)}/auth/handoff?t=${payload}.${sign(venue, `handoff:${payload}`)}`;
 }
 
-app.get('/auth/handoff', (req, res) => {
+app.get('/auth/handoff', (req, res, next) => (async () => {
   res.setHeader('Referrer-Policy', 'no-referrer');
   const venue = req.hostVenue;
   const [payload = '', sig = ''] = String(req.query.t || '').split('.');
@@ -242,9 +244,9 @@ app.get('/auth/handoff', (req, res) => {
     return res.redirect(302, venue ? '/staff' : '/login');
   }
   usedHandoffs.set(d.n, d.e);
-  setSession(req, res, venue, d.r, d.w);
+  await setSession(req, res, venue, d.r, d.w);
   res.redirect(302, typeof d.p === 'string' && d.p.startsWith('/') && !d.p.startsWith('//') ? d.p : '/staff/admin');
-});
+})().catch(next));
 
 async function staffSession(req) {
   const raw = readCookie(req, 'staff');
@@ -258,26 +260,46 @@ async function staffSession(req) {
   const expected = Buffer.from(sign(venue, `${venueId}.${role}.${exp}.${accountId}`));
   const given = Buffer.from(sig);
   if (expected.length !== given.length || !timingSafeEqual(expected, given)) return null;
-  const memberId = accountId?.startsWith('s') ? accountId.slice(1) : '';
+  const [who = '', tag] = String(accountId ?? '').split('~');
+  const memberId = who.startsWith('s') ? who.slice(1) : '';
   const member = memberId ? (venue.settings.staff || []).find((m) => m.id === memberId) : null;
   if (memberId && (!member || member.role !== role)) return null; // removed or changed since login
-  return { venue, role, accountId: memberId ? 0 : Number(accountId) || 0, member, expires: Number(exp) };
+  const owner = memberId ? 0 : Number(who) || 0;
+  // A new password, or the account no longer having the venue, ends the owner's login. Logins made before the tag
+  // existed last until they expire and are not renewed.
+  if (owner && tag !== undefined && tag !== await ownerTag(owner, venue.id)) return null;
+  return { venue, role, accountId: owner, member, expires: Number(exp), renewable: owner > 0 && tag !== undefined };
 }
+
+// A short tag of the owner's password hash, while the account has the venue (null otherwise). Kept for a minute.
+const ownerTags = new Map(); // 'account:venue' -> { tag, at }
+async function ownerTag(accountId, venueId) {
+  const key = `${accountId}:${venueId}`;
+  const hit = ownerTags.get(key);
+  if (hit && Date.now() - hit.at < 60_000) return hit.tag;
+  const account = await db.get('SELECT password_hash FROM accounts WHERE id = ?', [accountId]);
+  if (!account || !(await venueIdsOf(accountId)).includes(venueId)) return null;
+  const tag = sha256(`session:${account.password_hash || ''}`).slice(0, 12);
+  if (ownerTags.size > 5000) ownerTags.clear();
+  ownerTags.set(key, { tag, at: Date.now() });
+  return tag;
+}
+const forgetOwnerTags = (accountId) => { for (const key of ownerTags.keys()) if (key.startsWith(`${accountId}:`)) ownerTags.delete(key); };
 
 // The owner stays signed in while they use the screens (e.g. the admin app on the phone's home screen): their login is
 // renewed for another OWNER_SESSION_HOURS, at most once a day. Staff PIN logins still end after a shift.
-function renewOwnerSession(req, res, session) {
-  if (!session?.accountId || session.expires - Date.now() > (OWNER_SESSION_HOURS - 24) * 3600_000) return;
-  setSession(req, res, session.venue, session.role, session.accountId);
+async function renewOwnerSession(req, res, session) {
+  if (!session?.renewable || session.expires - Date.now() > (OWNER_SESSION_HOURS - 24) * 3600_000) return;
+  await setSession(req, res, session.venue, session.role, session.accountId);
 }
 
 const requireStaff = (...roles) => (req, res, next) => {
-  staffSession(req).then((session) => {
+  staffSession(req).then(async (session) => {
     if (!session) return res.status(401).json({ error: 'Απαιτείται σύνδεση' });
     if (session.role !== 'admin' && roles.length && !roles.includes(session.role)) {
       return res.status(403).json({ error: 'Δεν έχετε πρόσβαση' });
     }
-    renewOwnerSession(req, res, session);
+    await renewOwnerSession(req, res, session);
     req.venue = session.venue;
     req.role = session.role;
     req.accountId = session.accountId;
@@ -544,11 +566,11 @@ function pushStaff(venue, event, data) {
   pushed.set(key, Date.now());
   for (const [k, at] of pushed) if (Date.now() - at > 3600_000) pushed.delete(k);
   (async () => {
-    // A waiter's subscription lasts as long as a staff login (the waiter screen renews it whenever it opens); the
-    // admin app's as long as the owner's login.
+    // A subscription lasts as long as the login it was made with (the screens renew it whenever they open): a staff
+    // PIN's shift, or the owner's e-mail login of the admin app.
     const since = new Date(Date.now() - SESSION_HOURS * 3600_000).toISOString();
     const ownerSince = new Date(Date.now() - OWNER_SESSION_HOURS * 3600_000).toISOString();
-    const subs = await db.all("SELECT * FROM push_subscriptions WHERE venue_id = ? AND (updated_at > ? OR (topics != '' AND updated_at > ?))",
+    const subs = await db.all('SELECT * FROM push_subscriptions WHERE venue_id = ? AND (updated_at > ? OR (account_id > 0 AND updated_at > ?))',
       [venue.id, since, ownerSince]);
     if (!subs.length) return;
     const staff = venue.settings.staff || [];
@@ -828,8 +850,10 @@ function bookingInfo(venue) {
 // Where the guest follows the booking (also in the e-mails).
 const bookingLink = (req, code) => `${baseUrl(req)}/b/${code}`;
 
+// Not from the public demo (its PINs are public), and at most a few hundred an hour from one venue.
 function mailGuest(req, venue, r, kind) {
-  if (!r.email || !GUEST_MAIL.el[kind]) return;
+  if (!r.email || !GUEST_MAIL.el[kind] || venue.isDemo) return;
+  if (!rateLimit(`guest-mail:${venue.id}`, 200, 3600_000)) return;
   const lang = GUEST_EMAIL_LANGS.includes(r.lang) ? r.lang : 'en';
   const w = GUEST_MAIL[lang];
   const [title, line] = w[kind];
@@ -876,30 +900,34 @@ app.post('/api/public/menu/:slug/booking', wrap(async (req, res) => {
   const time = String(b.time || '');
   const party = Math.trunc(Number(b.party));
   const name = cleanText(b.name, 60);
-  const phone = cleanText(b.phone, 30);
-  const email = cleanEmailAddress(b.email);
+  let phone = cleanText(b.phone, 30);
+  let email = cleanEmailAddress(b.email);
   if (!validDay(day) || !validTime(time)) fail(400, 'bad_time');
   if (!(party >= 1)) fail(400, 'bad_party');
   if (party > rules.maxParty) fail(400, 'party_too_large');
   if (name.length < 2 || !validPhone(phone)) fail(400, 'bad_contact');
   if (String(b.email || '').trim() && !email) fail(400, 'bad_email');
   const lang = LANGS.includes(b.lang) ? b.lang : 'el';
+  const guestId = cleanText(b.guestId, 64);
+  // The demo's staff PINs are public: a visitor's own phone and e-mail are not kept there.
+  if (venue.isDemo) { phone = `000 0000 ${phone.replace(/\D/g, '').slice(-3)}`; email = ''; }
   const created = await db.tx(async (t) => {
-    // Checked again inside the transaction, so two guests never take the last places at once.
+    // Checked again inside the transaction, so two guests never take the last places at once (on PostgreSQL the
+    // venue's row is locked; SQLite runs one transaction at a time).
+    if (t.dialect === 'postgres') await t.get('SELECT id FROM venues WHERE id = ? FOR UPDATE', [venue.id]);
     const slot = availableTimes(rules, day, party, { tz: venueTz(venue), booked: await bookedAt(t, venue.id, day) }).find((x) => x.time === time);
     if (!slot) fail(409, 'time_unavailable');
     if (!slot.open) fail(409, 'time_full');
-    const digits = phone.replace(/\D/g, '');
-    const same = await t.all(`SELECT phone FROM reservations WHERE venue_id = ? AND day = ? AND status IN (${HOLDING.map(() => '?').join(', ')})`,
-      [venue.id, day, ...HOLDING]);
-    if (same.some((r) => String(r.phone).replace(/\D/g, '') === digits)) fail(409, 'already_booked');
     // A few bookings an hour from one address (a family or a company booking more than one table at most).
     if (!rateLimit(`booking:${venue.id}:${req.ip}`, 6, 3600_000)) fail(429, 'too_many_requests');
+    // One table a day from the same phone (the device, not the phone number: that would tell anyone who is booked).
+    if (guestId && await t.get(`SELECT id FROM reservations WHERE venue_id = ? AND day = ? AND guest_id = ? AND status IN (${HOLDING.map(() => '?').join(', ')})`,
+      [venue.id, day, guestId, ...HOLDING])) fail(409, 'already_booked');
     const code = randomBytes(12).toString('base64url');
     const at = now();
     const id = await t.insert(`INSERT INTO reservations (venue_id, code, day, time, party, name, phone, email, note, lang, status, source, guest_id, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'guest', ?, ?, ?)`, [venue.id, code, day, time, party, name, phone, email, cleanText(b.note, 300), lang,
-      rules.auto ? 'confirmed' : 'pending', cleanText(b.guestId, 64), at, at]);
+      rules.auto ? 'confirmed' : 'pending', guestId, at, at]);
     return id;
   });
   const r = await loadReservation(venue.id, created);
@@ -926,6 +954,7 @@ app.get('/api/public/booking/:code', wrap(async (req, res) => {
     canCancel: ['pending', 'confirmed'].includes(r.status) && bookingAhead(venue, r),
     restaurant: publicRestaurant(venue), slug: venue.slug, languages: venue.settings.languages, defaultLanguage: venue.settings.defaultLanguage,
     startLanguage: startLanguage(venue), bookingOpen: bookingOn(venue), today: localDay(venueTz(venue)),
+    at: zonedTime(r.day, r.time, venueTz(venue)).toISOString(),
   });
 }));
 app.get('/api/public/booking/:code/stream', wrap(async (req, res) => {
@@ -953,7 +982,8 @@ async function reservationsOverview(venue) {
   const today = localDay(venueTz(venue));
   const rows = (await db.all(`${RESERVATION_SELECT} WHERE r.venue_id = ? AND ((r.day = ? AND r.status IN ('pending', 'confirmed', 'arrived', 'no_show'))
     OR (r.day > ? AND r.status = 'pending')) ORDER BY r.day, r.time, r.id`, [venue.id, today, today])).map(mapReservation);
-  return { today, list: rows, pending: rows.filter((r) => r.status === 'pending').length };
+  // utcOffset: the venue's minutes ahead of UTC now, so a phone set to another time zone still counts down right.
+  return { today, utcOffset: offsetMinutes(venueTz(venue)), list: rows, pending: rows.filter((r) => r.status === 'pending').length };
 }
 
 app.get('/api/staff/reservations', requireStaff('waiter'), wrap(async (req, res) => {
@@ -1257,7 +1287,7 @@ app.post('/api/staff/login', wrap(async (req, res) => {
     if (!rateLimit(`pinfail:${venue.id}`, 30, 10 * 60_000)) fail(429, 'Πολλές λάθος προσπάθειες. Δοκιμάστε σε λίγα λεπτά.');
     fail(401, 'Λάθος PIN');
   }
-  const next = beginSession(req, res, venue, role, member ? `s${member.id}` : 0, STAFF_HOME[role]);
+  const next = await beginSession(req, res, venue, role, member ? `s${member.id}` : 0, STAFF_HOME[role]);
   res.json({ role, venue: venue.slug, name: member?.name || '', next });
 }));
 
@@ -1291,7 +1321,7 @@ function venueSummary(venue) {
 app.get('/api/staff/me', wrap(async (req, res) => {
   const session = await staffSession(req);
   if (!session) return res.status(401).json({ error: 'Απαιτείται σύνδεση' });
-  renewOwnerSession(req, res, session);
+  await renewOwnerSession(req, res, session);
   res.json({ role: session.role, owner: !!session.accountId, restaurant: session.venue.settings.restaurant?.name,
     venue: venueSummary(session.venue), member: session.member ? { name: session.member.name, zones: session.member.zones || [] } : null,
     stations: stationsOf(session.venue) });
@@ -1302,24 +1332,25 @@ app.get('/api/staff/stream', requireStaff(), (req, res) => subscribe(staffChanne
 // The waiter's phone subscribes to notifications (and renews it each time the screen opens), or stops them.
 app.get('/api/staff/push', requireStaff('waiter'), wrap(async (req, res) => {
   const sub = req.query.endpoint ? await db.get('SELECT topics FROM push_subscriptions WHERE endpoint = ? AND venue_id = ?', [String(req.query.endpoint), req.venue.id]) : null;
-  res.json({ publicKey: (await pushKeys()).publicKey, topics: sub ? parseTopics(sub.topics) : null });
+  res.json({ publicKey: (await pushKeys()).publicKey, topics: sub?.topics ? parseTopics(sub.topics) : null });
 }));
 app.post('/api/staff/push', requireStaff('waiter'), wrap(async (req, res) => {
   const { endpoint, keys } = req.body || {};
   if (!pushEndpointAllowed(endpoint, { allowLocal: !PRODUCTION }) || !validSubscriptionKeys(keys)) fail(400, 'bad_subscription');
   if (!rateLimit(`push:${req.venue.id}`, 60, 60_000)) fail(429, 'too_many_requests');
-  const existing = await db.get('SELECT id, venue_id, topics FROM push_subscriptions WHERE endpoint = ?', [endpoint]);
+  const existing = await db.get('SELECT id, venue_id, role, topics FROM push_subscriptions WHERE endpoint = ?', [endpoint]);
   const isNew = !existing;
-  // The admin app picks its topics ('none' = it asked for none); the waiter screen renewing the same phone keeps them.
+  // The admin app picks its topics ('none' = it asked for none). Renewing the same phone keeps them, also from the
+  // waiter screen or after switching to another venue of the same owner.
   let topics = '';
   if (req.role === 'admin') {
     if (Array.isArray(req.body?.topics)) topics = PUSH_TOPICS.filter((x) => req.body.topics.includes(x)).join(',') || 'none';
-    else if (existing?.venue_id === req.venue.id) topics = existing.topics || '';
+    else if (existing?.role === 'admin') topics = existing.topics || '';
   }
   await db.tx(async (t) => {
     await t.run('DELETE FROM push_subscriptions WHERE endpoint = ?', [endpoint]);
-    await t.insert('INSERT INTO push_subscriptions (venue_id, role, member_id, endpoint, p256dh, auth, topics, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-      [req.venue.id, req.role, req.member?.id || '', endpoint, keys.p256dh, keys.auth, topics, now()]);
+    await t.insert(`INSERT INTO push_subscriptions (venue_id, role, member_id, account_id, endpoint, p256dh, auth, topics, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, [req.venue.id, req.role, req.member?.id || '', req.accountId || 0, endpoint, keys.p256dh, keys.auth, topics, now()]);
     // At most 100 phones per venue: the oldest go.
     const extra = await t.all('SELECT id FROM push_subscriptions WHERE venue_id = ? ORDER BY updated_at DESC, id DESC LIMIT 1000 OFFSET 100', [req.venue.id]);
     for (const { id } of extra) await t.run('DELETE FROM push_subscriptions WHERE id = ?', [id]);
@@ -2468,7 +2499,7 @@ app.post('/api/account/signup', wrap(async (req, res) => {
   }
   const venue = await getVenue(venueId);
   const account = await db.get('SELECT id FROM accounts WHERE email = ?', [email]);
-  const next = beginSession(req, res, venue, 'admin', account.id, '/staff/admin?welcome=1');
+  const next = await beginSession(req, res, venue, 'admin', account.id, '/staff/admin?welcome=1');
 
   const base = appBase(req);
   sendMail(us ? {
@@ -2507,7 +2538,7 @@ app.post('/api/account/login', wrap(async (req, res) => {
   const venue = ok && await ownerVenue(req, account);
   if (!venue) fail(401, 'Λάθος e-mail ή κωδικός');
   if (venue.status === 'suspended') fail(403, 'Ο λογαριασμός έχει ανασταλεί. Επικοινωνήστε μαζί μας.');
-  res.json({ ok: true, next: beginSession(req, res, venue, 'admin', account.id, '/staff/admin') });
+  res.json({ ok: true, next: await beginSession(req, res, venue, 'admin', account.id, '/staff/admin') });
 }));
 
 app.post('/api/account/forgot', wrap(async (req, res) => {
@@ -2539,8 +2570,9 @@ app.post('/api/account/reset', wrap(async (req, res) => {
   const account = token && await db.get('SELECT * FROM accounts WHERE reset_hash = ?', [sha256(token)]);
   if (!account || !(account.reset_expires > now())) fail(400, 'Ο σύνδεσμος έληξε. Ζητήστε νέο.');
   await db.run("UPDATE accounts SET password_hash = ?, reset_hash = '', reset_expires = '' WHERE id = ?", [await hashPassword(password), account.id]);
+  forgetOwnerTags(account.id);
   const venue = await ownerVenue(req, account);
-  res.json({ ok: true, next: beginSession(req, res, venue, 'admin', account.id, '/staff/admin') });
+  res.json({ ok: true, next: await beginSession(req, res, venue, 'admin', account.id, '/staff/admin') });
 }));
 
 // ---------------------------------------------------------------------------
@@ -2679,7 +2711,7 @@ app.post('/api/account/venues', ...requireOwner, wrap(async (req, res) => {
     return vid;
   });
   const venue = await getVenue(id);
-  res.status(201).json({ ok: true, venue: venueSummary(venue), next: beginSession(req, res, venue, 'admin', req.accountId, '/staff/admin?welcome=1') });
+  res.status(201).json({ ok: true, venue: venueSummary(venue), next: await beginSession(req, res, venue, 'admin', req.accountId, '/staff/admin?welcome=1') });
 }));
 
 app.post('/api/account/venues/:id/switch', ...requireOwner, wrap(async (req, res) => {
@@ -2687,7 +2719,7 @@ app.post('/api/account/venues/:id/switch', ...requireOwner, wrap(async (req, res
   if (!(await venueIdsOf(req.accountId)).includes(id)) fail(404, 'Δεν βρέθηκε');
   const venue = await getVenue(id);
   if (!venue || venue.status === 'suspended') fail(403, 'Το κατάστημα έχει ανασταλεί');
-  res.json({ ok: true, next: beginSession(req, res, venue, 'admin', req.accountId, '/staff/admin') });
+  res.json({ ok: true, next: await beginSession(req, res, venue, 'admin', req.accountId, '/staff/admin') });
 }));
 
 // Data export (GDPR portability): everything stored for the venue, as JSON.
@@ -2707,6 +2739,7 @@ app.get('/api/account/export', ...requireOwner, wrap(async (req, res) => {
     orders, orderItems,
     calls: await all('SELECT * FROM calls WHERE venue_id = ? ORDER BY id'),
     receipts: (await all('SELECT * FROM receipts WHERE venue_id = ? ORDER BY id')).map(mapReceipt),
+    reservations: await all('SELECT * FROM reservations WHERE venue_id = ? ORDER BY id'),
   };
   res.setHeader('Content-Disposition', `attachment; filename="kalimenu-${req.venue.slug}-${now().slice(0, 10)}.json"`);
   res.type('application/json').send(JSON.stringify(data, null, 2));
@@ -2729,7 +2762,7 @@ app.delete('/api/account', ...requireOwner, wrap(async (req, res) => {
   }
   await deleteVenue(venue.id);
   if (others.length) {
-    setSession(req, res, await getVenue(others[0]), 'admin', req.accountId);
+    await setSession(req, res, await getVenue(others[0]), 'admin', req.accountId);
     return res.json({ ok: true, next: '/staff/admin' });
   }
   if (process.env.NOTIFY_EMAIL) sendMail({ to: process.env.NOTIFY_EMAIL, subject: `Διαγραφή λογαριασμού: ${venue.name}`, text: `${venue.name} (${venue.slug})` });
@@ -2914,7 +2947,7 @@ superApi.post('/venues/:id/impersonate', wrap(async (req, res) => {
   const venue = await superVenue(req);
   const owner = (await db.get('SELECT id FROM accounts WHERE venue_id = ? ORDER BY id LIMIT 1', [venue.id]))
     || (await db.get('SELECT account_id AS id FROM account_venues WHERE venue_id = ? LIMIT 1', [venue.id]));
-  res.json({ ok: true, next: beginSession(req, res, venue, 'admin', owner?.id || 0, '/staff/admin') });
+  res.json({ ok: true, next: await beginSession(req, res, venue, 'admin', owner?.id || 0, '/staff/admin') });
 }));
 
 // A password link the administrator can also pass on by phone or message (valid 24 hours).
