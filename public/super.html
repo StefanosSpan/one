@@ -59,6 +59,13 @@
     .app-state { display: inline-block; font-size: .78rem; font-weight: 700; padding: .12rem .5rem; border-radius: 99px; background: var(--fill); }
     .app-state.on { background: var(--green-bg); color: var(--green); }
     .app-state.warn { background: var(--amber-bg); color: var(--amber); }
+    /* Live: the dot is green while the screen hears the news as it happens. */
+    .live { display: inline-flex; align-items: center; gap: .3rem; font-size: .78rem; font-weight: 700; color: var(--muted); }
+    .live::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+    .live.on { color: var(--green); }
+    .live.on::before { background: var(--green); box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 22%, transparent); }
+    .rq.fresh { animation: fresh 2.4s ease-out; }
+    @keyframes fresh { from { box-shadow: 0 0 0 3px color-mix(in srgb, var(--red) 55%, transparent); } }
   </style>
 </head>
 <body>
@@ -81,7 +88,7 @@
   <main class="sa" id="app" hidden></main>
 
   <script type="module">
-    import { $, $$, api, toast, sheet, esc, euro } from '/js/util.js';
+    import { $, $$, api, toast, sheet, esc, euro, stream, beep, unlockAudio } from '/js/util.js';
     import { icon } from '/js/icons.js';
     import { appPush, iPhone, standalone } from '/js/push.js';
     // The super admin on the phone's home screen, with notifications of new signups, requests and subscriptions.
@@ -108,7 +115,8 @@
     async function boot() {
       try {
         const me = await api('/api/super/me');
-        $('#who').innerHTML = `<button type="button" class="app-btn" id="appBtn">${icon('bell', 15)}<span>Ειδοποιήσεις</span></button>
+        $('#who').innerHTML = `<span class="live" id="live" title="Ζωντανή ενημέρωση">Live</span>
+          <button type="button" class="app-btn" id="appBtn">${icon('bell', 15)}<span>Ειδοποιήσεις</span></button>
           <span>${esc(me.email)} · <a href="#" id="out">Έξοδος</a></span>`;
         // Signing out also stops the notifications on this device.
         $('#out').onclick = async (e) => { e.preventDefault(); await push.disable().catch(() => {}); await api('/api/super/logout', { method: 'POST' }); location.reload(); };
@@ -117,6 +125,7 @@
         push.renew();
         push.state().then((st) => { pushNow = st; $('#appBtn').classList.toggle('on', st === 'on'); if (data) render(); });
         load();
+        goLive();
       } catch {
         $('#loginBox').hidden = false;
       }
@@ -131,6 +140,45 @@
     async function load() {
       [data, requests] = await Promise.all([api('/api/super/overview'), api('/api/super/requests')]);
       render();
+      showCount();
+    }
+
+    // New requests on the tab, the page title and the app's icon on the home screen.
+    function showCount() {
+      const n = data?.totals.newRequests || 0;
+      document.title = `${n ? `(${n}) ` : ''}Super admin · Kalimenu`;
+      if (n) navigator.setAppBadge?.(n).catch(() => {}); else navigator.clearAppBadge?.().catch(() => {});
+    }
+
+    // Live: signups, requests, messages and subscriptions show up as they happen, with a sound, and the lists reload.
+    // A screen that slept (phone locked, tab in the background) catches up when it is seen again.
+    let reloadTimer = null;
+    const reloadSoon = () => { clearTimeout(reloadTimer); reloadTimer = setTimeout(reloadKeepingFocus, 400); };
+    async function reloadKeepingFocus() {
+      const q = document.activeElement?.id === 'q' ? document.activeElement.selectionStart : null;
+      const before = new Set(requests.map((r) => `${r.source}:${r.id}`));
+      await load().catch(() => {});
+      if (q !== null && $('#q')) { $('#q').focus(); $('#q').setSelectionRange(q, q); }
+      for (const r of requests) if (!before.has(`${r.source}:${r.id}`)) $(`[data-rq="${r.id}"][data-source="${r.source}"]`)?.classList.add('fresh');
+    }
+    function goLive() {
+      let wasOnline = null;
+      stream('/api/super/stream', {
+        news: (n) => {
+          toast([n.title, n.body].filter(Boolean).join(' · ').slice(0, 160), 'ok');
+          beep(2);
+          navigator.vibrate?.([120, 60, 120]);
+          reloadSoon();
+        },
+      }, (online) => {
+        $('#live')?.classList.toggle('on', online);
+        // Back after a break: whatever happened meanwhile is loaded.
+        if (online && wasOnline === false) reloadSoon();
+        wasOnline = online;
+      });
+      document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reloadSoon(); });
+      // The browser plays sounds only after the first tap on the page.
+      addEventListener('pointerdown', unlockAudio, { once: true });
     }
 
     const tabsBar = () => `<div class="seg sa-tabs">

@@ -360,6 +360,16 @@ test('the super admin app stays signed in and is told about signups and requests
   assert.equal(pushesTo('/super')[0].url, '/super');
   assert.equal((await call(`/api/super/push?endpoint=${encodeURIComponent(endpoint)}`, { cookie: boss })).data.on, true);
 
+  // An open super admin screen hears the news live; a staff login cannot listen.
+  assert.equal((await fetch(`${base}/api/super/stream`, { headers: { Cookie: cookies.admin } })).status, 401);
+  const live = new AbortController();
+  const heard = [];
+  const listening = fetch(`${base}/api/super/stream`, { headers: { Cookie: boss }, signal: live.signal }).then(async (res) => {
+    const decoder = new TextDecoder();
+    for await (const chunk of res.body) heard.push(decoder.decode(chunk));
+  }).catch(() => {});
+  await settle();
+
   // A new venue signs up, then its owner sends a request.
   const signup = await call('/api/account/signup', { method: 'POST', body: {
     business: 'Καφέ Ήλιος', email: 'ilios@example.com', password: 'secret-pass-2', acceptTerms: true, plan: 'pro', tables: 3 } });
@@ -375,6 +385,10 @@ test('the super admin app stays signed in and is told about signups and requests
   assert.equal(asked.title, 'Νέο αίτημα · Καφέ Ήλιος');
   assert.match(asked.body, /Θέλουμε βοήθεια με τις φωτογραφίες$/);
   assert.equal(asked.url, '/super?view=requests');
+  const events = heard.join('').split('\n\n').filter((x) => x.startsWith('event: news')).map((x) => JSON.parse(x.split('\ndata: ')[1]));
+  assert.deepEqual(events.map((x) => [x.title, x.url]), [['Νέα εγγραφή · Καφέ Ήλιος', '/super'], ['Νέο αίτημα · Καφέ Ήλιος', '/super?view=requests']]);
+  live.abort();
+  await listening;
 
   // Turned off on this phone; turned on again, a new password stops it.
   await call('/api/super/push/off', { method: 'POST', cookie: boss, body: { endpoint } });

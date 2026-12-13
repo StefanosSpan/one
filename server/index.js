@@ -2816,13 +2816,16 @@ async function stripeWebhook(req, res) {
 
 // ---------------------------------------------------------------------------
 // The service's own news (new signups, owners' requests, messages from the website, subscriptions): by e-mail to
-// NOTIFY_EMAIL (when `subject` is given) and as a notification on the phones where the super admin turned them on.
+// NOTIFY_EMAIL (when `subject` is given), live on the super admin screens that are open, and as a notification on
+// the phones where the super admin turned them on.
 // ---------------------------------------------------------------------------
 const SUPER_PUSH_DAYS = 30;
+const SUPER_CHANNEL = 'super:news';
 const SUPER_WELCOME = 'Οι ειδοποιήσεις είναι ενεργές: νέες εγγραφές, αιτήματα, μηνύματα και συνδρομές.';
 const serviceSubject = () => APP_URL || MAIN_URLS.gr || 'https://kalimenu.gr';
 function notifyService({ subject, text, title, body = '', url = '/super', tag }) {
   if (process.env.NOTIFY_EMAIL && subject) sendMail({ to: process.env.NOTIFY_EMAIL, subject, text });
+  emit(SUPER_CHANNEL, 'news', { title, body: String(body).slice(0, 180), url, at: Date.now() });
   (async () => {
     // A phone counts while /super is opened on it now and then (it renews the subscription).
     const since = new Date(Date.now() - SUPER_PUSH_DAYS * 86400_000).toISOString();
@@ -2887,6 +2890,8 @@ const superApi = express.Router();
 superApi.use(requireSuper);
 
 superApi.get('/me', (req, res) => res.json({ email: req.admin.email }));
+// The open super admin screens hear the news as it happens (and reload what they show).
+superApi.get('/stream', (req, res) => subscribe(SUPER_CHANNEL, req, res));
 
 // The super admin's phone subscribes to the service's notifications (renewed each time /super opens), or stops them.
 superApi.get('/push', wrap(async (req, res) => {
