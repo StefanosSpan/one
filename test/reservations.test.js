@@ -336,6 +336,55 @@ test('the owner stays signed in while using the admin app', async () => {
   assert.deepEqual([kept.phone, kept.email], ['6970000000', 'eleni@example.com']);
 });
 
+// ---------------------------------------------------------------------------
+// The super admin as an app
+// ---------------------------------------------------------------------------
+test('the super admin app stays signed in and is told about signups and requests', async () => {
+  const { ensureSuperAdmin } = await import('../server/db.js');
+  await ensureSuperAdmin('boss@example.com', 'super-secret-123');
+  const login = await call('/api/super/login', { method: 'POST', body: { email: 'boss@example.com', password: 'super-secret-123' } });
+  assert.match(login.setCookie, /Max-Age=2592000/);
+  const boss = login.setCookie.split(';')[0];
+  // Not renewed on every request; two days later, for another 30 days.
+  assert.equal((await call('/api/super/me', { cookie: boss })).setCookie, null);
+  mock.timers.enable({ apis: ['Date'], now: Date.now() + 2 * 86400_000 });
+  try {
+    assert.match((await call('/api/super/me', { cookie: boss })).setCookie || '', /^super=[^;]+; Path=\/; HttpOnly; SameSite=Strict; Max-Age=2592000/);
+  } finally { mock.timers.reset(); }
+
+  // This phone subscribes (a staff login cannot) and gets a first notification.
+  const endpoint = `${pushBase}/super`;
+  assert.equal((await call('/api/super/push', { method: 'POST', as: 'admin', body: { endpoint, keys } })).status, 401);
+  const sub = await call('/api/super/push', { method: 'POST', cookie: boss, body: { endpoint, keys } });
+  assert.deepEqual([sub.status, sub.data.sent], [201, 201]);
+  assert.equal(pushesTo('/super')[0].url, '/super');
+  assert.equal((await call(`/api/super/push?endpoint=${encodeURIComponent(endpoint)}`, { cookie: boss })).data.on, true);
+
+  // A new venue signs up, then its owner sends a request.
+  const signup = await call('/api/account/signup', { method: 'POST', body: {
+    business: 'Καφέ Ήλιος', email: 'ilios@example.com', password: 'secret-pass-2', acceptTerms: true, plan: 'pro', tables: 3 } });
+  assert.equal(signup.status, 201, JSON.stringify(signup.data));
+  await settle();
+  const joined = pushesTo('/super').at(-1);
+  assert.equal(joined.title, 'Νέα εγγραφή · Καφέ Ήλιος');
+  assert.match(joined.body, /ilios@example\.com$/);
+  const owner = signup.setCookie.match(/staff=[^;]+/)[0];
+  assert.equal((await call('/api/admin/requests', { method: 'POST', cookie: owner, body: { kind: 'help', message: 'Θέλουμε βοήθεια με τις φωτογραφίες' } })).status, 201);
+  await settle();
+  const asked = pushesTo('/super').at(-1);
+  assert.equal(asked.title, 'Νέο αίτημα · Καφέ Ήλιος');
+  assert.match(asked.body, /Θέλουμε βοήθεια με τις φωτογραφίες$/);
+  assert.equal(asked.url, '/super?view=requests');
+
+  // Turned off on this phone; turned on again, a new password stops it.
+  await call('/api/super/push/off', { method: 'POST', cookie: boss, body: { endpoint } });
+  assert.equal((await call(`/api/super/push?endpoint=${encodeURIComponent(endpoint)}`, { cookie: boss })).data.on, false);
+  await call('/api/super/push', { method: 'POST', cookie: boss, body: { endpoint, keys } });
+  await ensureSuperAdmin('boss@example.com', 'another-secret-456');
+  assert.equal(Number((await db.get('SELECT COUNT(*) AS n FROM admin_push_subscriptions')).n), 0);
+  assert.equal((await call('/api/super/me', { cookie: boss })).status, 401);
+});
+
 test('old reservations are not kept after a venue is deleted', async () => {
   const { deleteVenue, venueBySlug } = await import('../server/db.js');
   const venue = await venueBySlug('demo');

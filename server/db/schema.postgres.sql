@@ -316,3 +316,13 @@ CREATE TABLE IF NOT EXISTS reservations (
   updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_reservations_day ON reservations(venue_id, day, time);
+
+-- The super admin's phones that get the service's notifications (new signups, requests, messages, subscriptions).
+CREATE TABLE IF NOT EXISTS admin_push_subscriptions (
+  id         SERIAL PRIMARY KEY,
+  admin_id   INTEGER NOT NULL REFERENCES admins(id) ON DELETE CASCADE,
+  endpoint   TEXT NOT NULL UNIQUE,
+  p256dh     TEXT NOT NULL,
+  auth       TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);

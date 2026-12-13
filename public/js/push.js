@@ -84,3 +84,58 @@ export async function disablePush() {
   await api('/api/staff/push/off', { method: 'POST', body: { endpoint: sub.endpoint } }).catch(() => {});
   await sub.unsubscribe().catch(() => {});
 }
+
+/**
+ * The same for another app of the service with its own worker, scope and API (the super admin's /super):
+ * { state, enable, renew, disable }, with the states of pushState().
+ */
+export function appPush({ scope, script, endpoint }) {
+  const mine = async () => {
+    const reg = await navigator.serviceWorker.getRegistration(scope);
+    return { reg, sub: await reg?.pushManager.getSubscription() };
+  };
+  async function state() {
+    if (!supported()) return iPhone() && !standalone() ? 'install' : 'unsupported';
+    if (Notification.permission === 'denied') return 'denied';
+    if (Notification.permission !== 'granted') return 'off';
+    const { sub } = await mine();
+    if (!sub) return 'off';
+    // The service may have dropped it (a new password, or not opened for a month).
+    const { on } = await api(`${endpoint}?endpoint=${encodeURIComponent(sub.endpoint)}`).catch(() => ({ on: true }));
+    return on ? 'on' : 'off';
+  }
+  async function enable() {
+    const permission = await Notification.requestPermission();
+    if (permission !== 'granted') return permission === 'denied' ? 'denied' : 'off';
+    const reg = await navigator.serviceWorker.register(script, { scope });
+    await navigator.serviceWorker.ready;
+    const { publicKey } = await api(endpoint);
+    let sub = await reg.pushManager.getSubscription();
+    if (sub && sub.options?.applicationServerKey && b64(sub.options.applicationServerKey) !== publicKey) { await sub.unsubscribe(); sub = null; }
+    sub ||= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: bytes(publicKey) });
+    try {
+      const { sent } = await api(endpoint, { method: 'POST', body: sub.toJSON() });
+      if (sent != null && !(sent >= 200 && sent < 300)) throw new Error(`push service ${sent}`);
+    } catch (e) {
+      await sub.unsubscribe().catch(() => {});
+      throw e;
+    }
+    return 'on';
+  }
+  /** Keeps this phone subscribed while the app is used (each time it opens). */
+  async function renew() {
+    if (!supported() || Notification.permission !== 'granted') return;
+    const { sub } = await mine();
+    if (sub) await api(endpoint, { method: 'POST', body: { ...sub.toJSON(), renew: true } }).catch(() => {});
+  }
+  async function disable() {
+    if (!supported()) return;
+    const { sub } = await mine();
+    if (!sub) return;
+    await api(`${endpoint}/off`, { method: 'POST', body: { endpoint: sub.endpoint } }).catch(() => {});
+    await sub.unsubscribe().catch(() => {});
+  }
+  return { state, enable, renew, disable };
+}
+
+export { iPhone, standalone };

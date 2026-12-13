@@ -190,7 +190,11 @@ export async function ensureSuperAdmin(email, password, { reset = false } = {}) 
   // The password set on the hosting is the valid one: a new value there replaces the old one on the next start.
   if (existing && !reset && await samePassword(password, existing.password_hash)) return false;
   const hash = await hashPassword(password);
-  if (existing) await db.run('UPDATE admins SET password_hash = ? WHERE id = ?', [hash, existing.id]);
+  if (existing) {
+    await db.run('UPDATE admins SET password_hash = ? WHERE id = ?', [hash, existing.id]);
+    // The sessions end with the old password (their key comes from it); so do the notifications of its phones.
+    await db.run('DELETE FROM admin_push_subscriptions WHERE admin_id = ?', [existing.id]);
+  }
   else await db.insert('INSERT INTO admins (email, password_hash, created_at) VALUES (?, ?, ?)', [email, hash, now()]);
   return true;
 }

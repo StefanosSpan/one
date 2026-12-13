@@ -7,6 +7,12 @@
   <link rel="icon" href="/favicon-32.png" sizes="32x32" type="image/png">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <meta name="robots" content="noindex">
+  <!-- Installs as an app on the phone's home screen, with the service's notifications. -->
+  <link rel="manifest" href="/super.webmanifest">
+  <meta name="theme-color" content="#ffffff">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Super">
   <title>Super admin · Kalimenu</title>
   <link rel="stylesheet" href="/css/app.css">
   <link rel="stylesheet" href="/css/staff.css">
@@ -37,6 +43,22 @@
     .rq-form { display: grid; grid-template-columns: 1fr 180px auto; gap: .5rem; align-items: end; }
     .rq-form textarea { min-height: 70px; }
     @media (max-width: 720px) { .rq-form { grid-template-columns: 1fr; } }
+    /* The app on the phone: install and notifications. */
+    .auth-top .in { gap: .6rem; }
+    #who { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; justify-content: flex-end; }
+    #who .app-btn { display: inline-flex; align-items: center; gap: .3rem; border: 1px solid var(--line); border-radius: 99px; padding: .25rem .65rem;
+      background: var(--surface); color: inherit; font: inherit; font-weight: 600; cursor: pointer; }
+    #who .app-btn.on { color: var(--green); border-color: color-mix(in srgb, var(--green) 40%, var(--line)); }
+    .app-tip { display: flex; gap: .8rem; align-items: center; background: var(--surface); border: 1px solid var(--line); border-radius: 14px;
+      padding: .8rem 1rem; margin-bottom: 1rem; flex-wrap: wrap; }
+    .app-tip p { margin: 0; flex: 1 1 220px; }
+    .app-sec { border: 1px solid var(--line); border-radius: 14px; padding: .9rem 1rem; margin: .8rem 0; }
+    .app-sec h3 { margin: 0 0 .4rem; font-size: 1rem; display: flex; align-items: center; gap: .4rem; }
+    .app-sec ol, .app-sec ul { margin: .4rem 0 .6rem; padding-left: 1.2rem; }
+    .app-sec li { margin: .25rem 0; }
+    .app-state { display: inline-block; font-size: .78rem; font-weight: 700; padding: .12rem .5rem; border-radius: 99px; background: var(--fill); }
+    .app-state.on { background: var(--green-bg); color: var(--green); }
+    .app-state.warn { background: var(--amber-bg); color: var(--amber); }
   </style>
 </head>
 <body>
@@ -60,6 +82,14 @@
 
   <script type="module">
     import { $, $$, api, toast, sheet, esc, euro } from '/js/util.js';
+    import { icon } from '/js/icons.js';
+    import { appPush, iPhone, standalone } from '/js/push.js';
+    // The super admin on the phone's home screen, with notifications of new signups, requests and subscriptions.
+    const push = appPush({ scope: '/super', script: '/super-sw.js', endpoint: '/api/super/push' });
+    let installPrompt = null;
+    addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installPrompt = e; });
+    addEventListener('appinstalled', () => { installPrompt = null; });
+    let pushNow = 'off';
     // Venues in the United States (kalimenu.com) pay in dollars.
     const usd = (c) => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(c / 100);
 
@@ -78,9 +108,14 @@
     async function boot() {
       try {
         const me = await api('/api/super/me');
-        $('#who').innerHTML = `${esc(me.email)} · <a href="#" id="out">Έξοδος</a>`;
-        $('#out').onclick = async (e) => { e.preventDefault(); await api('/api/super/logout', { method: 'POST' }); location.reload(); };
+        $('#who').innerHTML = `<button type="button" class="app-btn" id="appBtn">${icon('bell', 15)}<span>Ειδοποιήσεις</span></button>
+          <span>${esc(me.email)} · <a href="#" id="out">Έξοδος</a></span>`;
+        // Signing out also stops the notifications on this device.
+        $('#out').onclick = async (e) => { e.preventDefault(); await push.disable().catch(() => {}); await api('/api/super/logout', { method: 'POST' }); location.reload(); };
+        $('#appBtn').onclick = appSheet;
         $('#app').hidden = false;
+        push.renew();
+        push.state().then((st) => { pushNow = st; $('#appBtn').classList.toggle('on', st === 'on'); if (data) render(); });
         load();
       } catch {
         $('#loginBox').hidden = false;
@@ -115,7 +150,7 @@
       const q = filter.q.trim().toLowerCase();
       const rows = data.venues.filter((v) => (!q || `${v.name} ${v.slug} ${v.email}`.toLowerCase().includes(q))
         && (!filter.status || v.status === filter.status));
-      $('#app').innerHTML = `${tabsBar()}
+      $('#app').innerHTML = `${tabsBar()}${appTip()}
         <div class="stats">
           <div class="stat"><div class="l">Μηνιαία έσοδα (MRR)</div><div class="v">${euro(t.mrr)}${t.mrrUsd ? ` <small>+ ${usd(t.mrrUsd)}</small>` : ''}</div></div>
           <div class="stat"><div class="l">Καταστήματα</div><div class="v">${t.venues}</div></div>
@@ -161,7 +196,61 @@
         catch (err) { toast(err.message, 'err'); }
       });
       $$('[data-open]').forEach((b) => b.onclick = () => manage(data.venues.find((v) => v.id === Number(b.dataset.open))));
+      $('#tipOpen')?.addEventListener('click', appSheet);
+      $('#tipHide')?.addEventListener('click', () => { try { localStorage.setItem('superAppTip', 'hidden'); } catch { /* private mode */ } render(); });
       bindTabs();
+    }
+
+    // A hint until the app is on the phone with its notifications (or the hint is closed).
+    function appTip() {
+      let hidden = false;
+      try { hidden = localStorage.getItem('superAppTip') === 'hidden'; } catch { /* private mode */ }
+      if (hidden || pushNow === 'on' || (standalone() && pushNow === 'unsupported')) return '';
+      return `<div class="app-tip">${icon('bell', 20)}<p><b>Η Super admin στο κινητό σας.</b> Ειδοποιήσεις για νέες εγγραφές, αιτήματα, μηνύματα και συνδρομές.</p>
+        <button class="btn sm" id="tipOpen">Ρύθμιση</button><button class="icon-btn" id="tipHide" aria-label="Κλείσιμο">${icon('x', 16)}</button></div>`;
+    }
+
+    // Install on the home screen, turn the notifications on or off, and how long the login lasts.
+    async function appSheet() {
+      const { el, close } = sheet('<div class="sheet-head"><h2>Εφαρμογή και ειδοποιήσεις</h2><button class="icon-btn" data-close>✕</button></div><div id="appBody"></div>');
+      const draw = async () => {
+        pushNow = await push.state();
+        $('#appBtn')?.classList.toggle('on', pushNow === 'on');
+        const install = standalone() ? '<p><span class="app-state on">Εγκατεστημένη</span> Ανοίγει από το εικονίδιο «Super» της αρχικής οθόνης.</p>'
+          : installPrompt ? '<p>Μπαίνει στην αρχική οθόνη και ανοίγει σαν εφαρμογή.</p><button class="btn sm" id="doInstall">Εγκατάσταση εφαρμογής</button>'
+          : iPhone() ? `<ol><li>Στο Safari πατήστε <b>Κοινοποίηση</b> (το τετράγωνο με το βέλος).</li><li>Επιλέξτε <b>Προσθήκη στην αρχική οθόνη</b>.</li>
+              <li>Ανοίξτε το <b>Super</b> από την αρχική οθόνη και ενεργοποιήστε εκεί τις ειδοποιήσεις.</li></ol>`
+          : '<p>Από το μενού του browser: <b>Εγκατάσταση εφαρμογής</b> ή <b>Προσθήκη στην αρχική οθόνη</b>.</p>';
+        const state = {
+          on: ['<span class="app-state on">Ενεργές σε αυτή τη συσκευή</span>', '<button class="btn secondary sm" id="pushOff">Απενεργοποίηση</button>'],
+          off: ['<span class="app-state">Ανενεργές</span>', '<button class="btn sm" id="pushOn">Ενεργοποίηση ειδοποιήσεων</button>'],
+          denied: ['<span class="app-state warn">Μπλοκαρισμένες</span> Επιτρέψτε τις ειδοποιήσεις για αυτή τη σελίδα από τις ρυθμίσεις του browser.', ''],
+          install: ['<span class="app-state warn">Χρειάζεται η εφαρμογή</span> Στο iPhone οι ειδοποιήσεις έρχονται μόνο από το εικονίδιο της αρχικής οθόνης.', ''],
+          unsupported: ['<span class="app-state warn">Δεν υποστηρίζονται</span> Αυτός ο browser δεν δέχεται ειδοποιήσεις.', ''],
+        }[pushNow] || ['', ''];
+        $('#appBody', el).innerHTML = `
+          <p class="muted" style="margin-top:0">Ανοίγει με ένα πάτημα, μένετε συνδεδεμένος και σας ειδοποιεί ακόμη κι όταν το κινητό είναι κλειδωμένο.</p>
+          <div class="app-sec"><h3>${icon('home', 17)} Στην αρχική οθόνη</h3>${install}</div>
+          <div class="app-sec"><h3>${icon('bell', 17)} Ειδοποιήσεις</h3>
+            <ul><li>Νέες εγγραφές καταστημάτων</li><li>Αιτήματα ιδιοκτητών και μηνύματα από τη φόρμα</li>
+              <li>Νέες συνδρομές, αποτυχίες πληρωμής και ακυρώσεις</li><li>Διαγραφές λογαριασμών</li></ul>
+            <p style="margin:.4rem 0">${state[0]}</p>${state[1]}</div>
+          <p class="small muted">${icon('lock', 14)} Μένετε συνδεδεμένος σε αυτή τη συσκευή: η σύνδεση ανανεώνεται για 30 ημέρες κάθε φορά που την ανοίγετε.
+            Με αλλαγή του κωδικού αποσυνδέονται όλες οι συσκευές και σταματούν οι ειδοποιήσεις τους.</p>`;
+        $('#doInstall', el)?.addEventListener('click', async () => { const p = installPrompt; installPrompt = null; await p?.prompt(); await p?.userChoice.catch(() => {}); draw(); });
+        $('#pushOn', el)?.addEventListener('click', async (e) => {
+          e.target.disabled = true;
+          try {
+            const st = await push.enable();
+            toast(st === 'on' ? 'Οι ειδοποιήσεις ενεργοποιήθηκαν' : 'Δεν δόθηκε άδεια για ειδοποιήσεις', st === 'on' ? 'ok' : 'err');
+          } catch { toast('Δεν ήταν δυνατή η ενεργοποίηση. Δοκιμάστε ξανά.', 'err'); }
+          draw();
+        });
+        $('#pushOff', el)?.addEventListener('click', async () => { await push.disable(); toast('Οι ειδοποιήσεις απενεργοποιήθηκαν', 'ok'); draw(); });
+        if (data) render();
+      };
+      draw();
+      return close;
     }
 
     // Requests of the owners of both websites, newest and unanswered first; the answer goes to the owner by e-mail.

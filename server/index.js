@@ -1834,11 +1834,12 @@ admin.post('/requests', wrap(async (req, res) => {
   const ts = now();
   const id = await db.insert('INSERT INTO venue_requests (venue_id, kind, message, contact, status, reply, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
     [req.venue.id, kind, message, contact, 'new', '', ts, ts]);
-  if (process.env.NOTIFY_EMAIL) {
-    sendMail({ to: process.env.NOTIFY_EMAIL, subject: `Νέο αίτημα${req.venue.market === 'us' ? ' (ΗΠΑ)' : ''}: ${req.venue.name} · ${REQUEST_LABELS.el[kind]}`,
-      text: `${message}\n\nΚατάστημα: ${req.venue.name} (${req.venue.slug})\nΕπικοινωνία: ${contact || await ownerEmailOf(req.venue.id) || '—'}\n`
-        + `Απάντηση: ${MAIN_URLS.gr || APP_URL || ''}/super\n` });
-  }
+  notifyService({
+    subject: `Νέο αίτημα${req.venue.market === 'us' ? ' (ΗΠΑ)' : ''}: ${req.venue.name} · ${REQUEST_LABELS.el[kind]}`,
+    text: `${message}\n\nΚατάστημα: ${req.venue.name} (${req.venue.slug})\nΕπικοινωνία: ${contact || await ownerEmailOf(req.venue.id) || '—'}\n`
+      + `Απάντηση: ${MAIN_URLS.gr || APP_URL || ''}/super\n`,
+    title: `Νέο αίτημα · ${req.venue.name}`, body: `${REQUEST_LABELS.el[kind]}: ${message}`, url: '/super?view=requests', tag: `request-${id}`,
+  });
   res.status(201).json(mapRequest(await db.get('SELECT * FROM venue_requests WHERE id = ?', [id])));
 }));
 
@@ -2450,11 +2451,12 @@ app.post('/api/contact', wrap(async (req, res) => {
   const ts = now();
   await db.insert('INSERT INTO site_messages (market, name, business, email, phone, message, status, reply, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
     [market, name, business, email, phone, message, 'new', '', ts, ts]);
-  if (process.env.NOTIFY_EMAIL) {
-    sendMail({ to: process.env.NOTIFY_EMAIL, subject: `Μήνυμα από τη φόρμα${market === 'us' ? ' (kalimenu.com)' : ''}: ${name}${business ? ` · ${business}` : ''}`,
-      text: `${message}\n\nΑπό: ${name}${business ? `, ${business}` : ''}\nE-mail: ${email || '—'}\nΤηλέφωνο: ${phone || '—'}\n`
-        + `Απάντηση: ${MAIN_URLS.gr || APP_URL || ''}/super?view=requests\n` });
-  }
+  notifyService({
+    subject: `Μήνυμα από τη φόρμα${market === 'us' ? ' (kalimenu.com)' : ''}: ${name}${business ? ` · ${business}` : ''}`,
+    text: `${message}\n\nΑπό: ${name}${business ? `, ${business}` : ''}\nE-mail: ${email || '—'}\nΤηλέφωνο: ${phone || '—'}\n`
+      + `Απάντηση: ${MAIN_URLS.gr || APP_URL || ''}/super?view=requests\n`,
+    title: `Μήνυμα από τη φόρμα · ${name}${business ? ` · ${business}` : ''}`, body: message, url: '/super?view=requests',
+  });
   res.status(201).json({ ok: true });
 }));
 
@@ -2517,10 +2519,11 @@ app.post('/api/account/signup', wrap(async (req, res) => {
       + `\nΗ δωρεάν δοκιμή του πλάνου «${f.name}» διαρκεί ${TRIAL_DAYS} ημέρες, χωρίς κάρτα.\n`
       + '\nΤα PIN του προσωπικού θα τα βρείτε στη Διαχείριση → Ρυθμίσεις.\n',
   });
-  if (process.env.NOTIFY_EMAIL) {
-    sendMail({ to: process.env.NOTIFY_EMAIL, subject: `Νέα εγγραφή${us ? ' (ΗΠΑ)' : ''}: ${business}`,
-      text: `${business}\n${email}\nΑγορά: ${us ? 'ΗΠΑ (kalimenu.com, $)' : 'Ελλάδα'}\nΠλάνο: ${f.name} (${interval === 'year' ? 'ετήσιο' : 'μηνιαίο'})\nΘέσεις: ${JSON.stringify(spots)}` });
-  }
+  notifyService({
+    subject: `Νέα εγγραφή${us ? ' (ΗΠΑ)' : ''}: ${business}`,
+    text: `${business}\n${email}\nΑγορά: ${us ? 'ΗΠΑ (kalimenu.com, $)' : 'Ελλάδα'}\nΠλάνο: ${f.name} (${interval === 'year' ? 'ετήσιο' : 'μηνιαίο'})\nΘέσεις: ${JSON.stringify(spots)}`,
+    title: `Νέα εγγραφή${us ? ' (ΗΠΑ)' : ''} · ${business}`, body: `${f.name} · ${email}`, tag: `signup-${venue.id}`,
+  });
   res.status(201).json({ ok: true, venue: venueSummary(venue), next });
 }));
 
@@ -2765,7 +2768,8 @@ app.delete('/api/account', ...requireOwner, wrap(async (req, res) => {
     await setSession(req, res, await getVenue(others[0]), 'admin', req.accountId);
     return res.json({ ok: true, next: '/staff/admin' });
   }
-  if (process.env.NOTIFY_EMAIL) sendMail({ to: process.env.NOTIFY_EMAIL, subject: `Διαγραφή λογαριασμού: ${venue.name}`, text: `${venue.name} (${venue.slug})` });
+  notifyService({ subject: `Διαγραφή λογαριασμού: ${venue.name}`, text: `${venue.name} (${venue.slug})`,
+    title: `Διαγραφή λογαριασμού · ${venue.name}`, body: venue.slug });
   res.setHeader('Set-Cookie', 'staff=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0');
   res.json({ ok: true });
 }));
@@ -2778,7 +2782,11 @@ async function stripeWebhook(req, res) {
   if (event.type === 'checkout.session.completed' && obj.mode === 'subscription') {
     const id = Number(obj.metadata?.venue_id || obj.client_reference_id);
     const plan = obj.metadata?.plan;
-    if (await getVenue(id)) {
+    const before = await getVenue(id);
+    if (before) {
+      if (before.status !== 'active') {
+        notifyService({ title: `Νέα συνδρομή · ${before.name}`, body: `${PLANS[plan]?.name || ''} · ${obj.metadata?.interval === 'year' ? 'ετήσια' : 'μηνιαία'}`, tag: `billing-${id}` });
+      }
       await updateVenue(id, {
         stripeCustomerId: obj.customer || '', stripeSubscriptionId: obj.subscription || '', status: 'active',
         ...(PAID_PLANS.includes(plan) ? { plan } : {}),
@@ -2793,6 +2801,8 @@ async function stripeWebhook(req, res) {
     if (venue && (row || !venue.stripeSubscriptionId || venue.stripeSubscriptionId === obj.id)) {
       const status = event.type === 'customer.subscription.deleted' ? 'canceled' : venueStatus(obj);
       const interval = obj.items?.data?.[0]?.price?.recurring?.interval;
+      const news = { past_due: 'Αποτυχία πληρωμής', canceled: 'Ακύρωση συνδρομής', paused: 'Πάγωμα συνδρομής' }[status];
+      if (news && venue.status !== status) notifyService({ title: `${news} · ${venue.name}`, body: venue.slug, tag: `billing-${venue.id}` });
       await updateVenue(venue.id, {
         ...(status ? { status } : {}),
         ...(PAID_PLANS.includes(obj.metadata?.plan) ? { plan: obj.metadata.plan } : {}),
@@ -2805,12 +2815,40 @@ async function stripeWebhook(req, res) {
 }
 
 // ---------------------------------------------------------------------------
+// The service's own news (new signups, owners' requests, messages from the website, subscriptions): by e-mail to
+// NOTIFY_EMAIL (when `subject` is given) and as a notification on the phones where the super admin turned them on.
+// ---------------------------------------------------------------------------
+const SUPER_PUSH_DAYS = 30;
+const SUPER_WELCOME = 'Οι ειδοποιήσεις είναι ενεργές: νέες εγγραφές, αιτήματα, μηνύματα και συνδρομές.';
+const serviceSubject = () => APP_URL || MAIN_URLS.gr || 'https://kalimenu.gr';
+function notifyService({ subject, text, title, body = '', url = '/super', tag }) {
+  if (process.env.NOTIFY_EMAIL && subject) sendMail({ to: process.env.NOTIFY_EMAIL, subject, text });
+  (async () => {
+    // A phone counts while /super is opened on it now and then (it renews the subscription).
+    const since = new Date(Date.now() - SUPER_PUSH_DAYS * 86400_000).toISOString();
+    const subs = await db.all('SELECT * FROM admin_push_subscriptions WHERE updated_at > ?', [since]);
+    if (!subs.length) return;
+    const vapid = await pushKeys();
+    await Promise.all(subs.map(async (sub) => {
+      const status = await sendPush(sub, { title, body: String(body).slice(0, 180), url, tag, at: Date.now() }, { vapid, subject: serviceSubject(), ttl: 86400 })
+        .catch((e) => { console.error('push', e.message); return 0; });
+      if (status === 404 || status === 410) await db.run('DELETE FROM admin_push_subscriptions WHERE id = ?', [sub.id]);
+    }));
+  })().catch((e) => console.error('push', e.message));
+}
+
+// ---------------------------------------------------------------------------
 // Super admin: the owner of the service manages every venue and subscription from /super.
 // Cookie "adminId.expiry.signature", signed with a key derived from the administrator's password hash
-// (changing the password logs out every session).
+// (changing the password logs out every session). The login lasts 30 days and is renewed while it is used (the
+// super admin app on the phone's home screen), at most once a day.
 // ---------------------------------------------------------------------------
-const SUPER_HOURS = 12;
+const SUPER_HOURS = 24 * 30;
 const superSign = (admin, value) => createHmac('sha256', sha256(`kalimenu-super:${admin.password_hash}`)).update(value).digest('base64url');
+function setSuperSession(req, res, admin) {
+  const value = `${admin.id}.${Date.now() + SUPER_HOURS * 3600_000}`;
+  res.setHeader('Set-Cookie', `super=${value}.${superSign(admin, value)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${SUPER_HOURS * 3600}${req.secure ? '; Secure' : ''}`);
+}
 
 async function superSession(req) {
   const [id, exp, sig] = String(readCookie(req, 'super') || '').split('.');
@@ -2819,12 +2857,13 @@ async function superSession(req) {
   if (!admin) return null;
   const expected = Buffer.from(superSign(admin, `${id}.${exp}`));
   const given = Buffer.from(sig);
-  return expected.length === given.length && timingSafeEqual(expected, given) ? admin : null;
+  return expected.length === given.length && timingSafeEqual(expected, given) ? { ...admin, expires: Number(exp) } : null;
 }
 
 const requireSuper = (req, res, next) => {
   superSession(req).then((admin) => {
     if (!admin) return res.status(401).json({ error: 'Απαιτείται σύνδεση διαχειριστή' });
+    if (admin.expires - Date.now() < (SUPER_HOURS - 24) * 3600_000) setSuperSession(req, res, admin);
     req.admin = admin;
     next();
   }, next);
@@ -2835,8 +2874,7 @@ app.post('/api/super/login', wrap(async (req, res) => {
   const admin = await db.get('SELECT * FROM admins WHERE email = ?', [cleanEmail(req.body?.email)]);
   const ok = await checkPassword(req.body?.password, admin?.password_hash || 'scrypt$x$x');
   if (!ok || !admin) fail(401, 'Λάθος e-mail ή κωδικός');
-  const value = `${admin.id}.${Date.now() + SUPER_HOURS * 3600_000}`;
-  res.setHeader('Set-Cookie', `super=${value}.${superSign(admin, value)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${SUPER_HOURS * 3600}${req.secure ? '; Secure' : ''}`);
+  setSuperSession(req, res, admin);
   res.json({ ok: true });
 }));
 
@@ -2849,6 +2887,40 @@ const superApi = express.Router();
 superApi.use(requireSuper);
 
 superApi.get('/me', (req, res) => res.json({ email: req.admin.email }));
+
+// The super admin's phone subscribes to the service's notifications (renewed each time /super opens), or stops them.
+superApi.get('/push', wrap(async (req, res) => {
+  const sub = req.query.endpoint
+    ? await db.get('SELECT id FROM admin_push_subscriptions WHERE endpoint = ? AND admin_id = ?', [String(req.query.endpoint), req.admin.id]) : null;
+  res.json({ publicKey: (await pushKeys()).publicKey, on: !!sub });
+}));
+superApi.post('/push', wrap(async (req, res) => {
+  const { endpoint, keys } = req.body || {};
+  if (!pushEndpointAllowed(endpoint, { allowLocal: !PRODUCTION }) || !validSubscriptionKeys(keys)) fail(400, 'bad_subscription');
+  if (!rateLimit(`super-push:${req.admin.id}`, 30, 60_000)) fail(429, 'too_many_requests');
+  const isNew = !(await db.get('SELECT id FROM admin_push_subscriptions WHERE endpoint = ? AND admin_id = ?', [endpoint, req.admin.id]));
+  await db.tx(async (t) => {
+    await t.run('DELETE FROM admin_push_subscriptions WHERE endpoint = ?', [endpoint]);
+    await t.insert('INSERT INTO admin_push_subscriptions (admin_id, endpoint, p256dh, auth, updated_at) VALUES (?, ?, ?, ?, ?)',
+      [req.admin.id, endpoint, keys.p256dh, keys.auth, now()]);
+    // At most 10 phones per administrator: the oldest go.
+    const extra = await t.all('SELECT id FROM admin_push_subscriptions WHERE admin_id = ? ORDER BY updated_at DESC, id DESC LIMIT 100 OFFSET 10', [req.admin.id]);
+    for (const { id } of extra) await t.run('DELETE FROM admin_push_subscriptions WHERE id = ?', [id]);
+  });
+  // A new phone gets a first notification at once; the push service's answer tells the page whether it worked.
+  // (Not when the app only renews a subscription the service had dropped.)
+  let sent = null;
+  if (isNew && !req.body?.renew) {
+    sent = await sendPush({ endpoint, ...keys }, { title: 'Kalimenu · Super admin', body: SUPER_WELCOME, url: '/super', at: Date.now() },
+      { vapid: await pushKeys(), subject: serviceSubject() }).catch((e) => { console.error('push', e.message); return 0; });
+    if (!(sent >= 200 && sent < 300)) await db.run('DELETE FROM admin_push_subscriptions WHERE endpoint = ?', [endpoint]);
+  }
+  res.status(isNew ? 201 : 200).json({ ok: true, sent });
+}));
+superApi.post('/push/off', wrap(async (req, res) => {
+  await db.run('DELETE FROM admin_push_subscriptions WHERE endpoint = ? AND admin_id = ?', [String(req.body?.endpoint || ''), req.admin.id]);
+  res.json({ ok: true });
+}));
 
 // Monthly recurring revenue of a venue in cents (yearly plans spread over 12 months).
 const venueMrr = (v) => (['active', 'past_due'].includes(v.status) && !v.isDemo

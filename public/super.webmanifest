@@ -1,0 +1,17 @@
+{
+  "name": "Kalimenu Super admin",
+  "short_name": "Super",
+  "description": "Kalimenu: every venue, subscription and request, with notifications",
+  "id": "/super",
+  "start_url": "/super",
+  "scope": "/super",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#ffffff",
+  "theme_color": "#1f3a5f",
+  "icons": [
+    { "src": "/brand/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/brand/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "/brand/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

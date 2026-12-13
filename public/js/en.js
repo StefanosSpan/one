@@ -1111,4 +1111,13 @@ export const EN = {
   'Κρατημένη': 'Reserved',
   'Κάθισαν': 'Seated',
   'επιβεβαιώνεται αμέσως': 'confirmed right away',
+  // The super admin's notifications (server/index.js)
+  'Νέα συνδρομή': 'New subscription',
+  'ετήσια': 'yearly',
+  'μηνιαία': 'monthly',
+  'Αποτυχία πληρωμής': 'Payment failed',
+  'Ακύρωση συνδρομής': 'Subscription cancelled',
+  'Πάγωμα συνδρομής': 'Subscription paused',
+  'Οι ειδοποιήσεις είναι ενεργές': 'Notifications are on',
+  'νέες εγγραφές, αιτήματα, μηνύματα και συνδρομές': 'new signups, requests, messages and subscriptions',
 };
